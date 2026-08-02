@@ -13,9 +13,10 @@
 CatalogPilot is a chat agent that answers plain-English questions about a DataHub
 data catalog and can **write insights back** into the catalog. A user asks
 something like *"Which tables feed `fct_users` and who owns them?"*; Claude uses
-the DataHub **hosted MCP Server** tools to search assets, traverse lineage, and
-read schemas, then answers in prose. On request it saves the answer back to
-DataHub as a knowledge document. Read → reason → act.
+the **DataHub MCP Server** tools (server run locally against the DataHub Cloud
+trial — see §4) to search assets, traverse lineage, and read schemas, then
+answers in prose. On request it saves the answer back to DataHub as a knowledge
+document via `save_document`. Read → reason → act.
 
 This directly matches Track 1's description: agents that use DataHub's MCP Server
 to "understand data connections, take action, and write results back."
@@ -45,7 +46,7 @@ track win or better), not merely a minimal entry.
 | Use DataHub platform **+ ≥1 of** MCP Server / Agent Context Kit / DataHub Skills / Analytics Agent | Uses the **DataHub MCP Server** (hosted endpoint) as the agent's entire tool layer. |
 | Newly created during submission window; disclose reused code | New repo, authored Aug 2026. README discloses: no files reused from prior projects; only general patterns (Anthropic SDK wiring) carried over as knowledge. |
 | Public repo with **visible Apache-2.0 license** | `LICENSE` (Apache-2.0) at repo root; badge/reference at top of README. |
-| Working project URL for judges to test | Deployed Streamlit app URL (see §8 risk on trial expiry). |
+| Working project URL for judges to test | Local Streamlit app run via one command (README); optional public deploy only if the hosted MCP endpoint permits writes. Demo video is the primary evidence (see §8). |
 | Text description + demo video **< 3 min** (YouTube/Vimeo) | README write-up + scripted demo video. |
 | Judging: DataHub use · execution · originality · usefulness · submission quality · (bonus) OSS contribution | MCP-centered (use), tested end-to-end (execution), write-back loop (originality), catalog Q&A is a real data-team pain (usefulness), polished README+video (quality). |
 
@@ -58,12 +59,22 @@ Streamlit chat UI  (app.py)
 Agent core  (mcp_agent.py)
    Claude tool-runner loop  (anthropic Python SDK + anthropic.lib.tools.mcp)
    model: claude-opus-5, effort: low, tool-loop capped
-        │  MCP tool calls
+        │  MCP tools (stdio)
         ▼
-DataHub Cloud HOSTED MCP endpoint  (URL + token from trial)
-        │
-DataHub Cloud instance  (trial, built-in sample data)
+DataHub MCP server  (run LOCALLY via `uvx mcp-server-datahub`,
+   TOOLS_IS_MUTATION_ENABLED=true  →  read + write tools guaranteed)
+        │  points at ↓  (DATAHUB_GMS_URL + DATAHUB_GMS_TOKEN)
+        ▼
+DataHub Cloud instance  (trial, built-in sample data — no local Docker)
 ```
+
+**Why local MCP proxy, not the hosted MCP endpoint:** the hosted endpoint's
+write default is tenant-controlled and unverified on trials. Running the MCP
+server locally (a thin Python proxy — *not* self-hosting DataHub) lets us set
+`TOOLS_IS_MUTATION_ENABLED=true` ourselves, guaranteeing the `save_document`
+write tool the originality feature depends on. DataHub itself stays on Cloud
+(no Docker). Verified MCP transport: local stdio via `uvx`; DataHub Cloud GMS at
+`https://<tenant>.acryl.io` with a personal access token.
 
 **Design for isolation** — two focused units plus config:
 
@@ -83,11 +94,17 @@ DataHub Cloud instance  (trial, built-in sample data)
 
 ## 5. Agent tools & write-back
 
-Tools are provided by the **DataHub MCP server** (not hand-written). Expected
-surface (confirm exact names at build time against the live server): asset
-search, lineage traversal, schema/dataset inspection, and a save/document tool
-for the knowledge base. Claude selects and chains them within the tool-runner
-loop.
+Tools are provided by the **DataHub MCP server** (not hand-written), verified
+against the official tool list. Claude selects and chains them in the tool-runner
+loop. Relevant tools:
+
+- **Read:** `search`, `get_entities`, `list_schema_fields`, `get_lineage`,
+  `get_lineage_paths_between`, `search_documents` (plus SQL-context tools we won't
+  feature: `draft_sql_for_tables`, `find_sql_context`).
+- **Write:** `save_document` (saves a standalone insight/note to DataHub's
+  knowledge base) — requires `TOOLS_IS_MUTATION_ENABLED=true` (set locally, §4).
+
+We do not need every tool; Claude will use whichever the question requires.
 
 **Write-back action:** after producing an answer, the user can click "Save as
 DataHub insight." The agent calls the MCP document/save tool to persist a titled
@@ -117,17 +134,20 @@ read-only chatbot.
 
 ## 8. Known risks & mitigations
 
-- **Trial expiry before judging (Aug 17–31):** the deployed URL may lapse when the
-  free trial ends. *Mitigation:* the mandatory demo video carries the full live
-  loop (primary scored artifact); README gives judges a one-command path to run
-  CatalogPilot against their own DataHub Cloud trial. Extend/refresh the trial if
-  possible before judging opens.
-- **Exact MCP tool names/shapes unknown until connected:** *Mitigation:* first
-  build step is a spike that connects and lists the live server's tools; the agent
-  code binds to whatever the server actually exposes (no hard-coded assumptions).
+- **Write access (RESOLVED):** `save_document` needs `TOOLS_IS_MUTATION_ENABLED=true`.
+  By running the MCP server locally we set this flag ourselves, so write-back does
+  not depend on the trial's hosted-endpoint defaults.
+- **Trial expiry before judging (Aug 17–31):** a live public URL may lapse when the
+  free trial ends, and the demo runs locally anyway. *Mitigation:* the mandatory
+  demo video carries the full live loop (primary scored artifact); README gives
+  judges a one-command path to run CatalogPilot against their own DataHub Cloud
+  trial. Refresh the trial before judging if feasible.
 - **DataHub Cloud trial gating:** verified self-serve ("instance in minutes,"
   sample data included). If signup is unexpectedly gated, fall back to local
   Docker quickstart (WSL2 is already present; Docker install becomes day-0 work).
+- **MCP tool arg shapes:** exact tool *input schemas* are confirmed at the day-0
+  spike (connect + list tools + one call each). Tool *names* are already verified
+  (§5); only argument details need a live check.
 
 ## 9. Testing
 
@@ -142,14 +162,17 @@ read-only chatbot.
 
 `.env` (git-ignored) with `.env.example` committed:
 - `ANTHROPIC_API_KEY`
-- `DATAHUB_MCP_URL` (hosted MCP endpoint)
-- `DATAHUB_MCP_TOKEN`
+- `DATAHUB_GMS_URL` — the DataHub Cloud trial URL (`https://<tenant>.acryl.io`)
+- `DATAHUB_GMS_TOKEN` — personal access token from Cloud settings
+- `TOOLS_IS_MUTATION_ENABLED=true` — passed to the local MCP server so `save_document` works
+
+Prereq: `uv`/`uvx` installed (`pip install uv`) to launch `mcp-server-datahub`.
 
 ## 11. Submission deliverables (checklist)
 
 - [ ] Public GitHub repo
 - [ ] `LICENSE` = Apache-2.0, referenced at top of README
-- [ ] Deployed Streamlit URL (+ local run instructions)
+- [ ] One-command local run documented (deploy public URL only if trivially possible)
 - [ ] README: what it is, setup (one command), demo questions, reused-code disclosure
 - [ ] Demo video < 3 min (YouTube/Vimeo), scripted: problem → 3 questions → write-back
 - [ ] `examples/` folder with sample outputs (bonus)
@@ -157,11 +180,14 @@ read-only chatbot.
 
 ## 12. Build order (fits the 8-day runway)
 
-1. Day 0–1: DataHub Cloud trial signup; connect + list live MCP tools (spike).
-2. Day 1–2: `mcp_agent.py` — Claude tool-runner over MCP; one question answered in a terminal.
+1. Day 0: DataHub Cloud trial signup + PAT; `pip install uv`; launch
+   `uvx mcp-server-datahub` against the trial GMS with mutation on; connect +
+   list tools + one call each (spike confirms arg schemas).
+2. Day 1–2: `mcp_agent.py` — Claude tool-runner over the MCP stdio client; one
+   question answered in a terminal.
 3. Day 2–3: `app.py` Streamlit chat; 3 demo questions working.
-4. Day 3: write-back action end to end.
+4. Day 3: `save_document` write-back action end to end.
 5. Day 4: pytest suite; error handling; freeze features.
-6. Day 5: deploy (Streamlit Community Cloud); README + Apache-2.0 + `examples/`.
+6. Day 5: README (one-command run) + Apache-2.0 + `examples/`; optional deploy.
 7. Day 6: record < 3 min demo video.
 8. Day 7: Devpost write-up + submit. Day 8 (Aug 10): buffer only.
