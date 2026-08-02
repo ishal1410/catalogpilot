@@ -68,13 +68,22 @@ DataHub MCP server  (run LOCALLY via `uvx mcp-server-datahub`,
 DataHub Cloud instance  (trial, built-in sample data — no local Docker)
 ```
 
-**Why local MCP proxy, not the hosted MCP endpoint:** the hosted endpoint's
-write default is tenant-controlled and unverified on trials. Running the MCP
-server locally (a thin Python proxy — *not* self-hosting DataHub) lets us set
-`TOOLS_IS_MUTATION_ENABLED=true` ourselves, guaranteeing the `save_document`
-write tool the originality feature depends on. DataHub itself stays on Cloud
-(no Docker). Verified MCP transport: local stdio via `uvx`; DataHub Cloud GMS at
-`https://<tenant>.acryl.io` with a personal access token.
+**Two run modes (one code path, transport chosen by config):**
+
+- **Local mode (full features — repo + demo video):** MCP server run locally via
+  `uvx mcp-server-datahub` (stdio), `TOOLS_IS_MUTATION_ENABLED=true` → read **and**
+  `save_document` write tools guaranteed (we set the flag ourselves; not dependent
+  on trial defaults). It's a thin Python proxy — *not* self-hosting DataHub.
+- **Deployed mode (judges' "working URL" — read-only):** the same app deployed
+  (Streamlit Community Cloud) pointed at DataHub Cloud's **hosted MCP HTTP
+  endpoint** (`https://<tenant>.acryl.io/integrations/ai/mcp/?token=<token>`),
+  read tools only. Satisfies the required, testable Project URL; write-back is
+  shown in the video from local mode.
+
+`mcp_agent.py` selects transport from config (stdio vs streamable-HTTP); the MCP
+Python client and Anthropic MCP helpers support both, so this is a config switch,
+not two implementations. DataHub itself always stays on Cloud (no Docker).
+Verified: GMS at `https://<tenant>.acryl.io` with a personal access token.
 
 **Design for isolation** — two focused units plus config:
 
@@ -162,32 +171,39 @@ read-only chatbot.
 
 `.env` (git-ignored) with `.env.example` committed:
 - `ANTHROPIC_API_KEY`
-- `DATAHUB_GMS_URL` — the DataHub Cloud trial URL (`https://<tenant>.acryl.io`)
+- `MCP_TRANSPORT` — `stdio` (local, full features) or `http` (deployed, read-only)
+- `DATAHUB_GMS_URL` — DataHub Cloud trial URL (`https://<tenant>.acryl.io`) [stdio mode]
 - `DATAHUB_GMS_TOKEN` — personal access token from Cloud settings
-- `TOOLS_IS_MUTATION_ENABLED=true` — passed to the local MCP server so `save_document` works
+- `TOOLS_IS_MUTATION_ENABLED=true` — passed to the local MCP server so `save_document` works [stdio mode]
+- `DATAHUB_MCP_HTTP_URL` — hosted MCP endpoint `.../integrations/ai/mcp/?token=<token>` [http mode]
 
-Prereq: `uv`/`uvx` installed (`pip install uv`) to launch `mcp-server-datahub`.
+Prereq (stdio mode): `uv`/`uvx` installed (`pip install uv`) to launch `mcp-server-datahub`.
 
 ## 11. Submission deliverables (checklist)
 
+- [ ] **Register/"Join Hackathon"** on Devpost (account + join) — do this first
 - [ ] Public GitHub repo
-- [ ] `LICENSE` = Apache-2.0, referenced at top of README
-- [ ] One-command local run documented (deploy public URL only if trivially possible)
-- [ ] README: what it is, setup (one command), demo questions, reused-code disclosure
-- [ ] Demo video < 3 min (YouTube/Vimeo), scripted: problem → 3 questions → write-back
+- [ ] `LICENSE` = **Apache-2.0**, visible at top of the repo page + referenced in README
+- [ ] **Working Project URL** — deployed read-mode app judges can test (required component)
+- [ ] One-command **local** run documented (full write-back mode)
+- [ ] README (English): what it is, **named Track (1)**, setup, demo questions, reused-code disclosure
+- [ ] Demo video **< 3 min** (YouTube/Vimeo), shows it running on the device, scripted:
+      problem → 3 questions → write-back. **No copyrighted music/trademarks.**
 - [ ] `examples/` folder with sample outputs (bonus)
-- [ ] Devpost submission form completed before Aug 10, 5:00 PM EDT
+- [ ] All materials in **English**
+- [ ] Devpost submission form completed before **Aug 10, 5:00 PM EDT** (no edits after)
 
 ## 12. Build order (fits the 8-day runway)
 
-1. Day 0: DataHub Cloud trial signup + PAT; `pip install uv`; launch
-   `uvx mcp-server-datahub` against the trial GMS with mutation on; connect +
-   list tools + one call each (spike confirms arg schemas).
-2. Day 1–2: `mcp_agent.py` — Claude tool-runner over the MCP stdio client; one
-   question answered in a terminal.
+1. Day 0: **Register/Join on Devpost**; DataHub Cloud trial signup + PAT;
+   `pip install uv`; launch `uvx mcp-server-datahub` against the trial GMS with
+   mutation on; connect + list tools + one call each (spike confirms arg schemas).
+2. Day 1–2: `mcp_agent.py` — Claude tool-runner over the MCP client (stdio); one
+   question answered in a terminal. Transport selectable (stdio/http) via config.
 3. Day 2–3: `app.py` Streamlit chat; 3 demo questions working.
-4. Day 3: `save_document` write-back action end to end.
+4. Day 3: `save_document` write-back action end to end (local mode).
 5. Day 4: pytest suite; error handling; freeze features.
-6. Day 5: README (one-command run) + Apache-2.0 + `examples/`; optional deploy.
-7. Day 6: record < 3 min demo video.
+6. Day 5: **deploy read-mode** (Streamlit Cloud → hosted MCP HTTP endpoint) =
+   judges' testable URL; README + Apache-2.0 + `examples/`.
+7. Day 6: record < 3 min demo video (local mode, shows write-back).
 8. Day 7: Devpost write-up + submit. Day 8 (Aug 10): buffer only.
