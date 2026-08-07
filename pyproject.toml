@@ -1,0 +1,24 @@
+[project]
+name = "catalogpilot"
+version = "0.1.0"
+description = "A free, local AI agent over a DataHub catalog: ask in plain English, answer from lineage and governance metadata, write the insight back."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "datahub-agent-context[google-adk]",
+    "google-adk>=1.1.0",
+    "acryl-datahub",
+    "streamlit",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"
+
+[tool.setuptools.packages.find]
+include = ["catalogpilot*"]

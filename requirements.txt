@@ -1,0 +1,10 @@
+# Runtime dependencies. Install with:  pip install -r requirements.txt
+datahub-agent-context[google-adk]
+google-adk>=1.1.0
+acryl-datahub
+streamlit
+python-dotenv
+
+# Development / tests
+pytest
+pytest-asyncio

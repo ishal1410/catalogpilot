@@ -1,0 +1,143 @@
+# 🧭 CatalogPilot
+
+**Ask your data catalog anything. Get an answer grounded in real lineage, ownership and governance metadata — then write that answer back into the catalog.**
+
+Built for [Build with DataHub: The Agent Hackathon](https://datahub.devpost.com/).
+**Challenge category: #1 — Agents That Do Real Work.**
+
+CatalogPilot runs entirely on your own machine and costs nothing: DataHub Core in Docker,
+Google's Gemini free tier as the model. No cloud tenant, no trial clock, no API bill, and
+your catalog metadata never leaves your laptop.
+
+---
+
+## What it does
+
+Ask a question in plain English:
+
+> *"If the raw orders table breaks tomorrow, which dashboards go down?"*
+
+CatalogPilot searches the catalog, traces downstream lineage across Snowflake, Looker,
+PowerBI and Tableau, reads ownership and governance tags, and answers in prose — naming
+every asset with its URN so you can go look. Then one click saves the question and answer
+back into DataHub as a knowledge document, where the next person to ask finds it.
+
+Read → reason → act.
+
+**Answers are evidence-backed by construction.** Every reply shows the catalog tools the
+agent actually called, with their arguments. And write-back is *verified, not trusted*: if
+the model claims it saved a document but never called `save_document`, CatalogPilot reports
+a failure rather than a success.
+
+## How it uses DataHub
+
+| DataHub component | How CatalogPilot uses it |
+|---|---|
+| **Agent Context Kit** | `build_google_adk_tools(client, include_mutations=True)` is the agent's entire tool layer — search, entities, schema fields, lineage, queries, and the mutation tools used for write-back. |
+| **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. |
+| **DataHub Core** | Local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (~1,050 entities with lineage, glossary terms, domains, data products and ownership). |
+
+## Tech
+
+Python 3.10+ · [Google ADK](https://google.github.io/adk-docs/) agent on **Gemini 2.5 Flash**
+(free tier) · `datahub-agent-context` · Streamlit UI · pytest.
+
+---
+
+## Setup
+
+Everything below is free. No credit card, at any step.
+
+### 1. Start DataHub
+
+Requires Docker with ~8 GB RAM and 13 GB disk available.
+
+```bash
+pip install acryl-datahub
+datahub docker quickstart
+datahub init --username datahub --password datahub
+datahub datapack load showcase-ecommerce
+```
+
+DataHub's UI is now at <http://localhost:9002> (`datahub` / `datahub`), and GMS — the
+endpoint CatalogPilot talks to — at <http://localhost:8080>.
+
+### 2. Get the two credentials
+
+- **DataHub token:** in the UI, **Settings → Access Tokens → Generate new token**.
+- **Gemini API key:** <https://aistudio.google.com/apikey>. The free tier needs no billing
+  account.
+
+### 3. Configure and run
+
+```bash
+git clone <this repo> && cd catalogpilot
+pip install -r requirements.txt
+
+cp .env.example .env          # then fill in GOOGLE_API_KEY and DATAHUB_GMS_TOKEN
+
+# Optional but recommended — installs DataHub's published agent workflows:
+npx skills add datahub-project/datahub-skills
+
+streamlit run app.py
+```
+
+The app opens at <http://localhost:8501>. If either credential is missing, CatalogPilot
+says exactly which one and where to get it, rather than failing at the first tool call.
+
+### Run the tests
+
+```bash
+pip install pytest pytest-asyncio
+pytest
+```
+
+The suite runs against a fake tool layer — no network, no model calls, no DataHub required.
+
+---
+
+## Demo questions
+
+These three are wired to the sidebar and exercise different parts of the catalog:
+
+1. **"Which tables feed the orders fact table, and who owns them?"** — upstream lineage + ownership
+2. **"What sensitive or PII-tagged columns exist in the customer domain?"** — search with `tag:` filters, glossary terms, schema fields
+3. **"If the raw orders table breaks tomorrow, which dashboards go down?"** — downstream lineage from Snowflake into Looker, PowerBI and Tableau
+
+Sample outputs, including the tool calls behind each answer, are in [`examples/`](examples/).
+
+## Why this is useful
+
+Impact analysis is a question data teams actually get paged about, and answering it by hand
+means clicking through lineage graphs across four platforms. The answer also tends to be
+re-derived from scratch every time, by whoever is on call. CatalogPilot answers it in one
+question and then *puts the answer back in the catalog*, so the work compounds instead of
+evaporating.
+
+Running locally matters here too. A catalog is a map of exactly the data an organisation is
+most careful about; being able to point an agent at it without shipping schemas, column
+names and PII tags to a third-party API is the difference between a demo and something a
+governance team would actually allow.
+
+## Project layout
+
+```
+catalogpilot/
+  config.py          # env loading + fail-fast validation
+  skills_loader.py   # composes the system instruction from installed DataHub Skills
+  agent.py           # the ADK agent: answer(), save_insight(), verified write-back
+app.py               # Streamlit chat UI
+tests/               # pytest suite against a fake tool layer
+docs/                # design spec
+examples/            # sample outputs
+```
+
+## Prior code disclosure
+
+CatalogPilot was written during the hackathon submission window (August 2026). No files were
+reused from earlier projects. What carried over is general knowledge only — familiarity with
+agent tool-calling patterns and Python project layout.
+
+## License
+
+[Apache 2.0](LICENSE).
