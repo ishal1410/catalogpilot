@@ -5,9 +5,9 @@
 Built for [Build with DataHub: The Agent Hackathon](https://datahub.devpost.com/).
 **Challenge category: #1 — Agents That Do Real Work.**
 
-CatalogPilot runs entirely on your own machine and costs nothing: DataHub Core in Docker,
-Google's Gemini free tier as the model. No cloud tenant, no trial clock, no API bill, and
-your catalog metadata never leaves your laptop.
+CatalogPilot costs nothing to run: Google's Gemini free tier as the model, and DataHub
+either as a free Cloud trial or as DataHub Core in Docker on your own machine. No API bill
+either way — and if you self-host, your catalog metadata never leaves your laptop.
 
 ---
 
@@ -43,7 +43,7 @@ through your free-tier quota.
 |---|---|
 | **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer — search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
 | **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. |
-| **DataHub Core** | Local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (~1,050 entities with lineage, glossary terms, domains, data products and ownership). |
+| **DataHub (Cloud or Core)** | The catalog itself. Developed against a DataHub Cloud trial; runs unchanged against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (~1,050 entities with lineage, glossary terms, domains, data products and ownership). Only `DATAHUB_GMS_URL` differs. |
 
 ## Tech
 
@@ -56,7 +56,17 @@ Python 3.10+ · [Google ADK](https://google.github.io/adk-docs/) agent on **Gemi
 
 Everything below is free. No credit card, at any step.
 
-### 1. Start DataHub
+### 1. Get a DataHub
+
+CatalogPilot works against **either** a DataHub Cloud tenant or a local DataHub Core
+instance. Pick whichever suits you — the app is identical either way.
+
+**Option A — DataHub Cloud free trial** (nothing to download):
+
+Sign up at <https://datahub.com/free-trial/>. You get a tenant at
+`https://<your-tenant>.acryl.io`, preloaded with sample data.
+
+**Option B — local DataHub Core** (no signup, never expires, ~9 GB of images):
 
 Requires Docker with ~8 GB RAM and 13 GB disk available.
 
@@ -67,12 +77,12 @@ datahub init --username datahub --password datahub
 datahub datapack load showcase-ecommerce
 ```
 
-DataHub's UI is now at <http://localhost:9002> (`datahub` / `datahub`), and GMS — the
-endpoint CatalogPilot talks to — at <http://localhost:8080>.
+The UI is then at <http://localhost:9002> (`datahub` / `datahub`), and GMS — the endpoint
+CatalogPilot talks to — at <http://localhost:8080>.
 
 ### 2. Get the two credentials
 
-- **DataHub token:** in the UI, **Settings → Access Tokens → Generate new token**.
+- **DataHub token:** in the DataHub UI, **Settings → Access Tokens → Generate new token**.
 - **Gemini API key:** <https://aistudio.google.com/apikey>. The free tier needs no billing
   account.
 
@@ -122,10 +132,12 @@ re-derived from scratch every time, by whoever is on call. CatalogPilot answers 
 question and then *puts the answer back in the catalog*, so the work compounds instead of
 evaporating.
 
-Running locally matters here too. A catalog is a map of exactly the data an organisation is
-most careful about; being able to point an agent at it without shipping schemas, column
-names and PII tags to a third-party API is the difference between a demo and something a
-governance team would actually allow.
+Being able to run it against a self-hosted catalog matters here too. A catalog is a map of
+exactly the data an organisation is most careful about, and pointing an agent at it without
+shipping schemas, column names and PII tags anywhere is the difference between a demo and
+something a governance team would actually allow. CatalogPilot supports both — the same code
+talks to a Cloud tenant or to DataHub Core on a laptop, and the tool restrictions above hold
+in both cases.
 
 ## Project layout
 
