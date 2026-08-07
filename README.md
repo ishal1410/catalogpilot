@@ -29,11 +29,19 @@ agent actually called, with their arguments. And write-back is *verified, not tr
 the model claims it saved a document but never called `save_document`, CatalogPilot reports
 a failure rather than a success.
 
+**The agent can add knowledge, and nothing else.** The Agent Context Kit exposes twelve
+mutation tools; CatalogPilot filters that down to one — `save_document`. It cannot remove
+owners, tags, domains or glossary terms, because it has no need to and because catalog text
+is untrusted input reaching a model that holds write tools. A prompt-injection attempt tops
+out at an unwanted document rather than stripped governance metadata. Every run is also
+bounded by `max_llm_calls`, well below ADK's default of 500, so a confused agent cannot loop
+through your free-tier quota.
+
 ## How it uses DataHub
 
 | DataHub component | How CatalogPilot uses it |
 |---|---|
-| **Agent Context Kit** | `build_google_adk_tools(client, include_mutations=True)` is the agent's entire tool layer — search, entities, schema fields, lineage, queries, and the mutation tools used for write-back. |
+| **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer — search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
 | **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. |
 | **DataHub Core** | Local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (~1,050 entities with lineage, glossary terms, domains, data products and ownership). |
 

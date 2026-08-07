@@ -91,12 +91,26 @@ Skills, Analytics Agent. CatalogPilot uses two, with a third if time allows:
 - **MCP Server** *(stretch, day 3 only)* — ADK's `McpToolset` pointed at local GMS as an
   alternate transport behind a config switch.
 
-## 6. Write-back
+## 6. Write-back, and why it is the *only* write
 
-After any answer the user can save it. Primary path is `save_document` (verified available
-on Core with mutations enabled); fallback is `update_description` or `add_tags` on the asset
-the answer concerns. Both are genuine "write results back" actions, so this feature cannot
-be blocked by tool availability — only shaped by it.
+After any answer the user can save it, via `save_document` — verified available on Core with
+mutations enabled.
+
+The Agent Context Kit's mutation set contains twelve tools, including `remove_owners`,
+`remove_tags`, `remove_domains`, `remove_glossary_terms` and `remove_structured_properties`.
+CatalogPilot needs exactly one of them, so `select_tools()` keeps every read tool plus
+`ALLOWED_MUTATION_TOOLS = {"save_document"}` and drops the rest before the model ever sees
+them.
+
+This is a security boundary, not tidiness. The agent reads dataset descriptions, glossary
+terms and documents — text that anyone with catalog access can write — and feeds it to a
+model holding write tools. That is a prompt-injection path. Filtering the tool list caps the
+worst case at "an unwanted document was created" instead of "governance metadata was
+stripped off production assets". The allowed set is defined positively, so a destructive tool
+added in a future kit release is excluded by default rather than silently granted.
+
+An earlier draft of this spec named `update_description` and `add_tags` as write-back
+fallbacks. Those are deliberately no longer reachable.
 
 ## 7. Demo questions
 

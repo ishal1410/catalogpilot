@@ -1,4 +1,18 @@
-# CatalogPilot — Design Spec
+# CatalogPilot — Design Spec (SUPERSEDED)
+
+> **⚠️ This document is superseded by
+> [`2026-08-07-catalogpilot-gemini-design.md`](2026-08-07-catalogpilot-gemini-design.md)
+> and is kept only as a record of how the design changed.**
+>
+> It does **not** describe what CatalogPilot does. Four of its assumptions were
+> overtaken once the official rules and the DataHub sources were read in full:
+> the Anthropic SDK agent loop (the project now uses the Gemini free tier via
+> DataHub's Agent Context Kit), the DataHub Cloud trial (now local DataHub Core
+> in Docker), the hosted Streamlit deployment (not required — a public repo with
+> setup instructions is an accepted Project URL), and the hand-rolled MCP client
+> loop (replaced by `build_google_adk_tools`).
+>
+> Read the revision-2 spec instead.
 
 **Date:** 2026-08-02
 **Project:** CatalogPilot — an AI agent over a DataHub catalog

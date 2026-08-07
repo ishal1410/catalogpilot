@@ -20,15 +20,33 @@ from typing import Any, Protocol
 APP_NAME = "catalogpilot"
 USER_ID = "user"
 
-# The agent may chain search -> entities -> lineage -> schema. Six leaves room
-# for a genuine multi-hop answer while still bounding a runaway loop.
-MAX_TOOL_CALLS = 6
+# The agent may chain search -> entities -> lineage -> schema. Eight leaves room
+# for a genuine multi-hop answer while still bounding a runaway loop. This is
+# enforced by the ADK runner via RunConfig(max_llm_calls=...), whose own default
+# is 500 — high enough to burn a free-tier quota on a single stuck question.
+MAX_LLM_CALLS = 8
 
 SAVE_TOOL_NAME = "save_document"
 
+# CatalogPilot writes exactly one kind of thing: a knowledge document. The Agent
+# Context Kit's mutation set also includes remove_owners, remove_tags,
+# remove_domains, remove_glossary_terms and remove_structured_properties — tools
+# this app never needs and should not be able to reach. Catalog text (dataset
+# descriptions, glossary terms, documents) is untrusted input that reaches the
+# model, so the blast radius of a bad instruction is capped here rather than
+# left to the model's judgement.
+ALLOWED_MUTATION_TOOLS = frozenset({SAVE_TOOL_NAME})
+
 # Substrings that identify a free-tier quota rejection across the several shapes
-# the Gemini API and ADK use for it.
-_RATE_LIMIT_MARKERS = ("429", "RESOURCE_EXHAUSTED", "quota", "rate limit")
+# the Gemini API and ADK use for it. Deliberately specific: a bare "quota" would
+# also match unrelated errors that merely mention one.
+_RATE_LIMIT_MARKERS = (
+    "429",
+    "RESOURCE_EXHAUSTED",
+    "rate limit",
+    "quota exceeded",
+    "exceeded your current quota",
+)
 
 
 class CatalogPilotError(RuntimeError):
@@ -88,18 +106,45 @@ def _user_message(text: str) -> Any:
     return types.Content(role="user", parts=[types.Part(text=text)])
 
 
+def _run_config() -> Any:
+    """Bound a single run so a confused agent cannot loop until the quota dies."""
+    from google.adk.agents.run_config import RunConfig
+
+    return RunConfig(max_llm_calls=MAX_LLM_CALLS)
+
+
+def select_tools(read_tools: list[Any], all_tools: list[Any]) -> list[Any]:
+    """Keep every read tool, but only the mutations this app actually needs.
+
+    The allowed set is defined positively, and everything the kit adds beyond it
+    is dropped. That way a future kit release introducing another destructive
+    tool is excluded by default rather than silently granted.
+    """
+    read_names = {getattr(tool, "__name__", "") for tool in read_tools}
+    return [
+        tool
+        for tool in all_tools
+        if getattr(tool, "__name__", "") in read_names
+        or getattr(tool, "__name__", "") in ALLOWED_MUTATION_TOOLS
+    ]
+
+
 def build_datahub_tools(config: Any) -> list[Any]:
     """Build the DataHub tool list from the Agent Context Kit.
 
-    Mutations are enabled — write-back is the point of the project. Cloud-only
-    tools (`build_google_adk_cloud_tools`) are deliberately NOT included: this
-    runs against DataHub Core, where they do not exist.
+    Write-back is the point of the project, so mutations are requested — but the
+    result is filtered down to `ALLOWED_MUTATION_TOOLS` before it reaches the
+    model. Cloud-only tools (`build_google_adk_cloud_tools`) are deliberately
+    NOT included: this runs against DataHub Core, where they do not exist.
     """
     from datahub.sdk.main_client import DataHubClient
     from datahub_agent_context.google_adk_tools import build_google_adk_tools
 
     client = DataHubClient(server=config.gms_url, token=config.gms_token)
-    return build_google_adk_tools(client, include_mutations=True)
+    return select_tools(
+        build_google_adk_tools(client, include_mutations=False),
+        build_google_adk_tools(client, include_mutations=True),
+    )
 
 
 def build_runner(config: Any, instruction: str, tools: list[Any]) -> tuple[Any, Any]:
@@ -155,11 +200,12 @@ class CatalogPilot:
                 user_id=USER_ID,
                 session_id=self._session_id,
                 new_message=_user_message(text),
+                run_config=_run_config(),
             ):
                 content = getattr(event, "content", None)
                 for part in getattr(content, "parts", None) or ():
                     call = getattr(part, "function_call", None)
-                    if call is not None and len(tool_calls) < MAX_TOOL_CALLS:
+                    if call is not None:
                         tool_calls.append(
                             ToolCall(name=call.name, args=dict(call.args or {}))
                         )
