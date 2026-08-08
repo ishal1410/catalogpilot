@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GMS_URL = "http://localhost:8080"
 
 # Where to point the user when a variable is missing. Keyed by variable name so

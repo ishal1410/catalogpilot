@@ -12,6 +12,7 @@ from catalogpilot.skills_loader import (
     RELEVANT_SKILLS,
     build_instruction,
     find_skills_root,
+    strip_inapplicable_sections,
 )
 
 
@@ -75,3 +76,90 @@ def test_claude_skills_dir_is_also_searched(tmp_path):
 
 def test_relevant_skills_are_the_catalog_ones():
     assert set(RELEVANT_SKILLS) == {"using-datahub", "datahub-search", "datahub-lineage"}
+
+
+SKILL_WITH_CLI_SECTIONS = """\
+Preamble that always applies.
+
+## Step 1: Classify Intent
+
+Decide what the user is asking for.
+
+### Discovery intents
+
+Browse by platform.
+
+### Using DataHub CLI
+
+Run `datahub search list-filters` to discover filter keys.
+
+### Question intents
+
+Answer directly from metadata.
+
+## Delegating to metadata-searcher agent
+
+Hand off to the sub-agent.
+
+## Step 2: Present Results
+
+Cite every URN.
+"""
+
+
+def test_sections_describing_absent_tools_are_dropped():
+    """CatalogPilot has ADK tools only; CLI guidance invites calls it cannot make."""
+    result = strip_inapplicable_sections(SKILL_WITH_CLI_SECTIONS)
+
+    assert "Using DataHub CLI" not in result
+    assert "datahub search list-filters" not in result
+    assert "Delegating to metadata-searcher agent" not in result
+    assert "Hand off to the sub-agent." not in result
+
+
+def test_stripping_keeps_the_applicable_guidance_intact():
+    result = strip_inapplicable_sections(SKILL_WITH_CLI_SECTIONS)
+
+    assert "Preamble that always applies." in result
+    assert "## Step 1: Classify Intent" in result
+    assert "Browse by platform." in result
+    assert "Answer directly from metadata." in result
+    assert "Cite every URN." in result
+
+
+def test_a_dropped_subsection_does_not_swallow_the_next_one():
+    """Dropping '### Using DataHub CLI' must not take '### Question intents' with it."""
+    result = strip_inapplicable_sections(SKILL_WITH_CLI_SECTIONS)
+
+    assert "### Question intents" in result
+    assert "### Discovery intents" in result
+
+
+def test_a_dropped_section_takes_its_subsections_with_it():
+    text = "## Command line usage\n\nIntro.\n\n### Flags\n\nDetail.\n\n## Lineage\n\nKeep me.\n"
+
+    result = strip_inapplicable_sections(text)
+
+    assert "Intro." not in result
+    assert "### Flags" not in result
+    assert "Detail." not in result
+    assert "Keep me." in result
+
+
+def test_text_without_headings_is_returned_unchanged():
+    assert strip_inapplicable_sections("Just prose.") == "Just prose."
+
+
+def test_installed_skills_are_stripped_before_reaching_the_instruction():
+    """The filter has to run on the real load path, not just when called directly."""
+    import tempfile
+    from pathlib import Path as _Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = _Path(tmp)
+        _install_skill(root, "datahub-search", SKILL_WITH_CLI_SECTIONS)
+
+        instruction = build_instruction(root)
+
+        assert "Cite every URN." in instruction
+        assert "datahub search list-filters" not in instruction

@@ -17,7 +17,29 @@ instruction below — so a fresh clone is never broken by a missing optional ste
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+# DataHub's skills are written for a reader with the whole DataHub toolbox: the
+# `datahub` CLI, Claude Code sub-agents, MCP servers. CatalogPilot exposes none
+# of those — its agent has eleven ADK functions and nothing else. Sections about
+# the other paths are dropped rather than passed through, for two reasons: they
+# are the bulk of the text (the search skill alone is 28k characters, resent on
+# every turn against a free-tier token budget), and an agent told to run
+# `datahub search list-filters` will try, then have to recover from not being
+# able to. What remains is the judgement — how to classify intent, which filters
+# to reach for, how to read lineage — which is the part worth having.
+_SKIPPED_SECTION_PATTERN = re.compile(
+    r"\b(cli|command.line|claude code|multi.agent|sub.?agent|delegat\w*|"
+    r"not this skill|installation|troubleshoot\w*)\b",
+    re.IGNORECASE,
+)
+
+# Headings are filtered at both levels. The CLI material is not tidily confined
+# to its own `##` section: most of it hangs off `###` subsections inside the
+# step-by-step workflow ("### Using DataHub CLI" under "## Step 3: Execute"),
+# so filtering `##` alone removes almost nothing.
+_HEADING_PATTERN = re.compile(r"^(?P<hashes>#{2,3}) (?P<title>.*)$", re.MULTILINE)
 
 # Skills whose workflows are relevant to answering catalog questions. The
 # connector-development and quality skills are deliberately excluded: they cover
@@ -47,13 +69,49 @@ Rules:
 """
 
 
+def strip_inapplicable_sections(text: str) -> str:
+    """Drop the sections that describe tools CatalogPilot does not expose.
+
+    Sections are matched at heading levels 2 and 3, and dropping a level-2
+    section drops the level-3 subsections beneath it too. Only whole sections
+    are removed, so the surviving prose keeps the structure and wording DataHub
+    published; nothing is paraphrased.
+    """
+    matches = list(_HEADING_PATTERN.finditer(text))
+    if not matches:
+        return text.strip()
+
+    kept: list[str] = [text[: matches[0].start()].strip()]
+    dropping_level: int | None = None
+
+    for index, match in enumerate(matches):
+        level = len(match.group("hashes"))
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+
+        # A level-2 heading always ends a level-2 drop; any heading at or above
+        # the level being dropped ends it.
+        if dropping_level is not None and level <= dropping_level:
+            dropping_level = None
+
+        if dropping_level is not None:
+            continue
+
+        if _SKIPPED_SECTION_PATTERN.search(match.group("title")):
+            dropping_level = level
+            continue
+
+        kept.append(text[match.start() : end].rstrip())
+
+    return "\n\n".join(part for part in kept if part).strip()
+
+
 def _read_skill(skills_root: Path, name: str) -> str | None:
     skill_file = skills_root / name / "SKILL.md"
     try:
         text = skill_file.read_text(encoding="utf-8").strip()
     except OSError:
         return None
-    return text or None
+    return strip_inapplicable_sections(text) or None
 
 
 def find_skills_root(project_root: Path) -> Path | None:

@@ -12,7 +12,9 @@ import pytest
 
 from catalogpilot.agent import (
     ALLOWED_MUTATION_TOOLS,
+    DEFAULT_RETRY_DELAY_SECONDS,
     MAX_LLM_CALLS,
+    MAX_RATE_LIMIT_RETRIES,
     SAVE_TOOL_NAME,
     CatalogPilot,
     CatalogPilotError,
@@ -51,20 +53,31 @@ class FakeEvent:
 
 
 class FakeRunner:
-    """Replays a scripted event stream, recording the messages it was sent."""
+    """Replays a scripted event stream, recording the messages it was sent.
 
-    def __init__(self, events=None, error=None):
+    `error` raises on every run. `errors_then_events` raises the given errors on
+    the first runs and only then replays the events, which is what a throttled
+    request that eventually succeeds looks like.
+    """
+
+    def __init__(self, events=None, error=None, errors_then_events=None):
         self._events = events or []
         self._error = error
+        self._pending_errors = list(errors_then_events or [])
         self.sent: list[str] = []
         self.run_configs: list = []
+        self.run_count = 0
 
     def run_async(self, *, user_id, session_id, new_message, run_config=None):
         self.sent.append(new_message)
         self.run_configs.append(run_config)
+        self.run_count += 1
         events, error = self._events, self._error
+        pending = self._pending_errors.pop(0) if self._pending_errors else None
 
         async def stream():
+            if pending is not None:
+                raise pending
             if error is not None:
                 raise error
             for event in events:
@@ -82,14 +95,37 @@ def plain_text_messages(monkeypatch):
     )
 
 
-def make_pilot(events=None, error=None):
-    runner = FakeRunner(events=events, error=error)
-    return CatalogPilot(runner, "session-1"), runner
+def make_pilot(events=None, error=None, errors_then_events=None):
+    """Build a pilot whose retry waits are recorded rather than actually slept.
+
+    Without this the rate-limit tests would spend the full backoff window
+    sleeping, and the recorded delays would go unchecked.
+    """
+    runner = FakeRunner(events=events, error=error, errors_then_events=errors_then_events)
+    slept: list[float] = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    pilot = CatalogPilot(runner, "session-1", sleep=fake_sleep)
+    pilot.slept = slept  # type: ignore[attr-defined]
+    return pilot, runner
+
+
+def grounded(*events):
+    """A realistic event stream: the agent looks something up, then answers.
+
+    Answers carry a tool call because an answer without one is not evidence
+    backed and `answer()` refuses to present it.
+    """
+    return [FakeEvent([FakePart(function_call=FakeCall("search", {"query": "orders"}))]), *events]
 
 
 @pytest.mark.asyncio
 async def test_answer_returns_final_text():
-    pilot, _ = make_pilot([FakeEvent([FakePart(text="Orders is fed by 3 tables.")], final=True)])
+    pilot, _ = make_pilot(
+        grounded(FakeEvent([FakePart(text="Orders is fed by 3 tables.")], final=True))
+    )
 
     result = await pilot.answer("what feeds orders?")
 
@@ -116,7 +152,7 @@ async def test_answer_captures_tool_calls_as_evidence():
 @pytest.mark.asyncio
 async def test_every_run_is_bounded_by_run_config():
     """The bound must reach the runner — recording fewer calls is not a bound."""
-    pilot, runner = make_pilot([FakeEvent([FakePart(text="Done.")], final=True)])
+    pilot, runner = make_pilot(grounded(FakeEvent([FakePart(text="Done.")], final=True)))
 
     await pilot.answer("q")
 
@@ -144,7 +180,7 @@ async def test_all_tool_calls_are_recorded_as_evidence():
 
 @pytest.mark.asyncio
 async def test_empty_answer_becomes_a_usable_message():
-    pilot, _ = make_pilot([FakeEvent([FakePart(text="")], final=True)])
+    pilot, _ = make_pilot(grounded(FakeEvent([FakePart(text="")], final=True)))
 
     result = await pilot.answer("q")
 
@@ -159,6 +195,71 @@ async def test_rate_limit_is_named_not_leaked():
         await pilot.answer("q")
 
     assert "rate limited" in str(excinfo.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_is_retried_before_being_reported():
+    """The free tier's binding limit is per minute, so a 429 is worth waiting out."""
+    throttle = RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+    pilot, runner = make_pilot(
+        grounded(FakeEvent([FakePart(text="Orders is fed by 3 tables.")], final=True)),
+        errors_then_events=[throttle, throttle],
+    )
+
+    result = await pilot.answer("what feeds orders?")
+
+    assert result.text == "Orders is fed by 3 tables."
+    assert runner.run_count == 3, "should have retried twice before succeeding"
+    assert len(pilot.slept) == 2
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_gives_up_after_a_bounded_number_of_retries():
+    """Retrying forever would hang the UI on a genuinely exhausted daily quota."""
+    pilot, runner = make_pilot(error=RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded"))
+
+    with pytest.raises(RateLimitedError):
+        await pilot.answer("q")
+
+    assert runner.run_count == MAX_RATE_LIMIT_RETRIES + 1
+    assert len(pilot.slept) == MAX_RATE_LIMIT_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_retry_waits_the_delay_the_api_asked_for():
+    """Gemini reports how long to wait; ignoring it just burns another retry."""
+    pilot, _ = make_pilot(
+        error=RuntimeError(
+            "429 RESOURCE_EXHAUSTED ... 'retryDelay': '21s'. Please retry in 21.884817437s"
+        )
+    )
+
+    with pytest.raises(RateLimitedError):
+        await pilot.answer("q")
+
+    assert pilot.slept[0] == pytest.approx(22.0), "21s plus a second of headroom"
+
+
+@pytest.mark.asyncio
+async def test_retry_falls_back_to_a_default_delay_when_none_is_given():
+    pilot, _ = make_pilot(error=RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded"))
+
+    with pytest.raises(RateLimitedError):
+        await pilot.answer("q")
+
+    assert pilot.slept[0] == DEFAULT_RETRY_DELAY_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_a_non_rate_limit_error_is_not_retried():
+    """Retrying a connection failure just delays the message the user needs."""
+    pilot, runner = make_pilot(error=ConnectionError("connection refused"))
+
+    with pytest.raises(CatalogPilotError):
+        await pilot.answer("q")
+
+    assert runner.run_count == 1
+    assert pilot.slept == []
 
 
 @pytest.mark.asyncio
@@ -268,3 +369,101 @@ def test_insight_title_is_derived_from_the_question():
 
 def test_insight_title_survives_an_empty_question():
     assert new_insight_title("   ").startswith("CatalogPilot insight ")
+
+
+class ScriptedRunner(FakeRunner):
+    """Replays a different event stream per run, so a retry can go differently."""
+
+    def __init__(self, runs):
+        super().__init__()
+        self._runs = list(runs)
+
+    def run_async(self, *, user_id=None, session_id=None, new_message=None, run_config=None):
+        self.sent.append(new_message)
+        self.run_configs.append(run_config)
+        self.run_count += 1
+        events = self._runs[min(self.run_count - 1, len(self._runs) - 1)]
+
+        async def stream():
+            for event in events:
+                yield event
+
+        return stream()
+
+
+@pytest.mark.asyncio
+async def test_an_ungrounded_answer_is_retried_before_being_shown():
+    """The demo catalog is published data, so a plausible answer may be recalled."""
+    runner = ScriptedRunner(
+        [
+            [FakeEvent([FakePart(text="Recalled answer.")], final=True)],
+            grounded(FakeEvent([FakePart(text="Grounded answer.")], final=True)),
+        ]
+    )
+    pilot = CatalogPilot(runner, "session-1")
+
+    result = await pilot.answer("what feeds orders?")
+
+    assert runner.run_count == 2, "an answer with no tool calls must be challenged"
+    assert result.text == "Grounded answer."
+    assert [c.name for c in result.tool_calls] == ["search"]
+
+
+@pytest.mark.asyncio
+async def test_a_persistently_ungrounded_answer_is_reported_not_presented():
+    """Showing a confident guess as if it came from the catalog is the worst outcome."""
+    pilot, runner = make_pilot([FakeEvent([FakePart(text="Recalled answer.")], final=True)])
+
+    result = await pilot.answer("what feeds orders?")
+
+    assert runner.run_count == 2, "should have retried once"
+    assert "Recalled answer." not in result.text
+    assert "guess" in result.text.lower()
+    assert result.tool_calls == ()
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_may_reuse_evidence_from_earlier_in_the_conversation():
+    """'And who owns it?' need not re-search when the first turn already looked."""
+    runner = ScriptedRunner(
+        [
+            grounded(FakeEvent([FakePart(text="Grounded answer.")], final=True)),
+            [FakeEvent([FakePart(text="Ian Chen owns it.")], final=True)],
+        ]
+    )
+    pilot = CatalogPilot(runner, "session-1")
+
+    await pilot.answer("what feeds orders?")
+    assert runner.run_count == 1
+
+    follow_up = await pilot.answer("and who owns it?")
+
+    assert runner.run_count == 2, "a follow-up must not be challenged or retried"
+    assert follow_up.text == "Ian Chen owns it."
+
+
+@pytest.mark.asyncio
+async def test_the_grounding_retry_names_the_problem_to_the_model():
+    pilot, runner = make_pilot([FakeEvent([FakePart(text="Recalled answer.")], final=True)])
+
+    await pilot.answer("what feeds orders?")
+
+    assert "without calling any tools" in runner.sent[1]
+    assert "what feeds orders?" in runner.sent[1]
+
+
+@pytest.mark.asyncio
+async def test_save_tells_the_agent_not_to_ask_for_confirmation():
+    """save_document's own description tells the agent to confirm first, which stalls the save."""
+    pilot, runner = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    await pilot.save_insight("CatalogPilot: what feeds orders", "body")
+
+    sent = runner.sent[0]
+    assert "Do not ask for confirmation" in sent
+    assert "CatalogPilot: what feeds orders" in sent

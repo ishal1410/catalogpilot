@@ -47,7 +47,7 @@ through your free-tier quota.
 
 ## Tech
 
-Python 3.10+ · [Google ADK](https://google.github.io/adk-docs/) agent on **Gemini 2.5 Flash**
+Python 3.10+ · [Google ADK](https://google.github.io/adk-docs/) agent on **Gemini 3.5 Flash Lite**
 (free tier) · `datahub-agent-context` · Streamlit UI · pytest.
 
 ---

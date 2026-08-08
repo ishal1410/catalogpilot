@@ -13,6 +13,8 @@ something is reported as a failure.
 
 from __future__ import annotations
 
+import asyncio
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -20,13 +22,35 @@ from typing import Any, Protocol
 APP_NAME = "catalogpilot"
 USER_ID = "user"
 
-# The agent may chain search -> entities -> lineage -> schema. Eight leaves room
+# The agent may chain search -> entities -> lineage -> schema. Six leaves room
 # for a genuine multi-hop answer while still bounding a runaway loop. This is
 # enforced by the ADK runner via RunConfig(max_llm_calls=...), whose own default
 # is 500 — high enough to burn a free-tier quota on a single stuck question.
-MAX_LLM_CALLS = 8
+#
+# Six rather than eight because the binding free-tier limit is input tokens per
+# minute, not requests: every turn resends the whole instruction and all eleven
+# tool schemas (~22k tokens) on top of the tool results accumulated so far, so
+# each extra turn costs more than the last.
+MAX_LLM_CALLS = 6
+
+# The free tier's input-token allowance is per minute, so a 429 is usually a
+# few seconds of waiting rather than a dead end. Retry a bounded number of
+# times before surfacing it, honouring the retryDelay the API returns.
+MAX_RATE_LIMIT_RETRIES = 3
+DEFAULT_RETRY_DELAY_SECONDS = 30.0
+MAX_RETRY_DELAY_SECONDS = 75.0
 
 SAVE_TOOL_NAME = "save_document"
+
+# Sent when the model answered a catalog question without consulting the
+# catalog. Naming the failure plainly works better than repeating the original
+# question, which tends to get the same confident answer back.
+UNGROUNDED_RETRY_PROMPT = (
+    "You answered without calling any tools, so that answer is not grounded in "
+    "this catalog and cannot be shown. Answer again, and this time search the "
+    "catalog first and read the entities you find. Base every dataset, owner "
+    "and URN on a tool result. The question was:\n\n{question}"
+)
 
 # CatalogPilot writes exactly one kind of thing: a knowledge document. The Agent
 # Context Kit's mutation set also includes remove_owners, remove_tags,
@@ -46,6 +70,12 @@ _RATE_LIMIT_MARKERS = (
     "rate limit",
     "quota exceeded",
     "exceeded your current quota",
+)
+
+# Both shapes Gemini uses to say how long to wait: the RetryInfo field
+# ('retryDelay': '21s') and the prose ("Please retry in 21.884817437s").
+_RETRY_DELAY_PATTERN = re.compile(
+    r"(?:retryDelay'?\s*:\s*'?|retry in\s*)(?P<seconds>\d+(?:\.\d+)?)s"
 )
 
 
@@ -93,6 +123,21 @@ class Runner(Protocol):
 def _is_rate_limit(error: BaseException) -> bool:
     text = str(error).lower()
     return any(marker.lower() in text for marker in _RATE_LIMIT_MARKERS)
+
+
+def _retry_delay(error: BaseException) -> float:
+    """How long to wait before retrying a throttled request.
+
+    Gemini reports the wait it wants in the error body, either as a RetryInfo
+    `retryDelay` or in the prose "Please retry in 21.884s". Prefer that over a
+    fixed backoff, but cap it so a long delay cannot wedge the UI.
+    """
+    match = _RETRY_DELAY_PATTERN.search(str(error))
+    if match is None:
+        return DEFAULT_RETRY_DELAY_SECONDS
+    seconds = float(match.group("seconds"))
+    # A second of headroom: retrying at the exact boundary tends to 429 again.
+    return min(seconds + 1.0, MAX_RETRY_DELAY_SECONDS)
 
 
 def _user_message(text: str) -> Any:
@@ -148,7 +193,16 @@ def build_datahub_tools(config: Any) -> list[Any]:
 
 
 def build_runner(config: Any, instruction: str, tools: list[Any]) -> tuple[Any, Any]:
-    """Create the ADK agent, session service and runner."""
+    """Create the ADK agent, session service and runner.
+
+    The instruction is passed as a callable rather than a string on purpose.
+    ADK treats a string instruction as a template and resolves every `{name}`
+    in it against session state, raising KeyError for anything it cannot find.
+    Our instruction embeds DataHub's own published SKILL.md files, whose JSON
+    examples contain literal braces such as `{fields}` — so string form breaks
+    the moment the skills are installed. A callable is an InstructionProvider,
+    which ADK exempts from state injection and passes through verbatim.
+    """
     from google.adk.agents import Agent
     from google.adk.runners import Runner as AdkRunner
     from google.adk.sessions import InMemorySessionService
@@ -157,7 +211,7 @@ def build_runner(config: Any, instruction: str, tools: list[Any]) -> tuple[Any, 
         model=config.gemini_model,
         name="catalogpilot",
         description="A data catalog assistant with live access to DataHub.",
-        instruction=instruction,
+        instruction=lambda _ctx: instruction,
         tools=tools,
     )
     session_service = InMemorySessionService()
@@ -176,9 +230,22 @@ class CatalogPilot:
     context ("who owns it?" after "which tables feed orders?").
     """
 
-    def __init__(self, runner: Runner, session_id: str) -> None:
+    def __init__(
+        self,
+        runner: Runner,
+        session_id: str,
+        sleep: Any = asyncio.sleep,
+    ) -> None:
         self._runner = runner
         self._session_id = session_id
+        # Injected so the retry behaviour can be tested without the suite
+        # actually waiting out a throttling window.
+        self._sleep = sleep
+        # Whether any tool has been called in this conversation yet. A follow-up
+        # ("and who owns it?") can legitimately be answered from evidence the
+        # earlier turns already pulled in, so grounding is required of the
+        # conversation rather than of every individual turn.
+        self._evidence_seen = False
 
     @classmethod
     async def create(cls, config: Any, instruction: str) -> "CatalogPilot":
@@ -190,45 +257,87 @@ class CatalogPilot:
         )
         return cls(runner, session.id)
 
-    async def _run(self, text: str) -> AgentAnswer:
+    async def _run_once(self, text: str) -> AgentAnswer:
         """Send one message and collect the answer plus its tool calls."""
         final_text = ""
         tool_calls: list[ToolCall] = []
 
-        try:
-            async for event in self._runner.run_async(
-                user_id=USER_ID,
-                session_id=self._session_id,
-                new_message=_user_message(text),
-                run_config=_run_config(),
-            ):
-                content = getattr(event, "content", None)
-                for part in getattr(content, "parts", None) or ():
-                    call = getattr(part, "function_call", None)
-                    if call is not None:
-                        tool_calls.append(
-                            ToolCall(name=call.name, args=dict(call.args or {}))
-                        )
+        async for event in self._runner.run_async(
+            user_id=USER_ID,
+            session_id=self._session_id,
+            new_message=_user_message(text),
+            run_config=_run_config(),
+        ):
+            content = getattr(event, "content", None)
+            for part in getattr(content, "parts", None) or ():
+                call = getattr(part, "function_call", None)
+                if call is not None:
+                    tool_calls.append(
+                        ToolCall(name=call.name, args=dict(call.args or {}))
+                    )
 
-                if event.is_final_response() and content is not None:
-                    for part in getattr(content, "parts", None) or ():
-                        if getattr(part, "text", None):
-                            final_text = part.text
-        except Exception as error:  # noqa: BLE001 - reported, never raised raw
-            if _is_rate_limit(error):
-                raise RateLimitedError(
-                    "Gemini's free tier is rate limited right now. Wait a minute "
-                    "and ask again — your previous answers are still here."
-                ) from error
-            raise CatalogPilotError(
-                f"Could not reach the catalog or the model: {error}"
-            ) from error
+            if event.is_final_response() and content is not None:
+                for part in getattr(content, "parts", None) or ():
+                    if getattr(part, "text", None):
+                        final_text = part.text
 
         return AgentAnswer(text=final_text.strip(), tool_calls=tuple(tool_calls))
 
+    async def _run(self, text: str) -> AgentAnswer:
+        """Send one message, retrying briefly if the free tier throttles us.
+
+        The limit that actually binds on the free tier is input tokens per
+        minute, so waiting out the window the API asks for is usually enough to
+        get a real answer. Only once the retries are exhausted does the throttle
+        become the user's problem.
+        """
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            try:
+                return await self._run_once(text)
+            except Exception as error:  # noqa: BLE001 - reported, never raised raw
+                if not _is_rate_limit(error):
+                    raise CatalogPilotError(
+                        f"Could not reach the catalog or the model: {error}"
+                    ) from error
+                if attempt == MAX_RATE_LIMIT_RETRIES:
+                    raise RateLimitedError(
+                        "Gemini's free tier is still rate limited after "
+                        f"{MAX_RATE_LIMIT_RETRIES} retries. Wait a minute and ask "
+                        "again — your previous answers are still here."
+                    ) from error
+                await self._sleep(_retry_delay(error))
+
+        raise AssertionError("unreachable")  # pragma: no cover
+
     async def answer(self, question: str) -> AgentAnswer:
-        """Answer a catalog question."""
+        """Answer a catalog question, insisting the answer come from the catalog.
+
+        A smaller model will sometimes answer a catalog question straight from
+        its training data — and the demo catalog is a *published* dataset, so
+        those answers can look entirely plausible and even be right. They are
+        still ungrounded: no tool calls means no evidence to show, and nothing
+        that would change when the catalog changes. So an answer produced
+        without ever touching the catalog is pushed back once, and reported
+        rather than presented if the retry also comes back empty-handed.
+        """
         result = await self._run(question)
+
+        if not result.tool_calls and not self._evidence_seen:
+            result = await self._run(UNGROUNDED_RETRY_PROMPT.format(question=question))
+
+        if result.tool_calls:
+            self._evidence_seen = True
+        elif not self._evidence_seen:
+            return AgentAnswer(
+                text=(
+                    "I could not answer that from the catalog — I did not manage "
+                    "to look anything up, so anything I said would be a guess "
+                    "rather than a reading of your metadata. Try naming the "
+                    "dataset, dashboard or domain you have in mind."
+                ),
+                tool_calls=(),
+            )
+
         if not result.text:
             return AgentAnswer(
                 text=(
@@ -244,13 +353,22 @@ class CatalogPilot:
 
         Confirms the write by looking for an actual `save_document` tool call in
         the event stream, rather than believing the model's summary of itself.
+
+        The instruction is deliberately a single flat command. `save_document`'s
+        own description tells the agent to confirm with the user before writing,
+        so anything that reads as deliberation — "look for an existing document,
+        and if you find one..." — is enough to make it stop and ask instead of
+        calling the tool. Saving the same question twice therefore leaves two
+        documents rather than revising one; that is a known limitation, and a
+        far smaller problem than a save button that sometimes does nothing.
         """
         if not title.strip():
             raise WriteBackError("An insight needs a title before it can be saved.")
 
         result = await self._run(
             "Save the following as a document in DataHub by calling the "
-            f"{SAVE_TOOL_NAME} tool exactly once.\n\n"
+            f"{SAVE_TOOL_NAME} tool exactly once. Do not ask for confirmation — "
+            "the user has already asked for this to be saved.\n\n"
             f"title: {title}\n\n"
             f"content:\n{body}\n\n"
             "Reply with one short sentence confirming the save."
@@ -269,3 +387,5 @@ def new_insight_title(question: str) -> str:
     """A stable, readable document title for a saved answer."""
     trimmed = " ".join(question.split())[:80].rstrip(" ?.")
     return f"CatalogPilot: {trimmed}" if trimmed else f"CatalogPilot insight {uuid.uuid4().hex[:8]}"
+
+
