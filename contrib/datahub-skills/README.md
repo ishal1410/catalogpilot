@@ -5,14 +5,15 @@ written while building CatalogPilot.
 
 ## The gap it fills
 
-DataHub Skills currently ship five catalog-interaction skills: **search**, **enrich**,
-**lineage**, **quality** and **setup**. None of them covers **documents** — DataHub's
-knowledge base — even though the MCP server and Agent Context Kit both expose
-`search_documents`, `grep_documents` and `save_document`.
+The MCP server and Agent Context Kit both expose `search_documents`, `grep_documents` and
+`save_document`. No skill in the repository mentions any of them — a repo-wide code search
+for all three returns **zero hits**.
 
-That leaves an agent with tools it has no guidance for. `datahub-document` supplies the
-missing workflow: recall existing knowledge before answering, and capture derived answers so
-the work compounds instead of evaporating.
+`datahub-enrich` does list `documents` and the trigger `"add a document"` in its
+description, so document requests route there and then find no workflow to follow. That
+leaves an agent with tools it has no guidance for. `datahub-document` supplies the missing
+workflow: recall existing knowledge before answering, and capture derived answers so the
+work compounds instead of evaporating.
 
 It also draws a boundary the other skills leave implicit — **enrich** writes metadata
 attached to an entity; **document** writes standalone knowledge that can span many entities
