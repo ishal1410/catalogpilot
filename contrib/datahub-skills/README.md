@@ -24,9 +24,20 @@ and outlive any one of them.
 ```
 skills/datahub-document/
   SKILL.md                        # the skill: recall mode + capture mode
-  references/document-tools.md    # tool availability, env vars, verification
+  README.md                       # usage, matching the other skills' shape
+  references/document-tools.md    # signatures, env vars, verification
   templates/insight-document.md   # the document shape
 ```
+
+Submitted upstream as [datahub-project/datahub-skills#115](https://github.com/datahub-project/datahub-skills/pull/115).
+
+## Verified, not assumed
+
+The workflow was run against the live DataHub Core instance rather than only read from the
+source, which caught two calls an agent would have got wrong: `grep_documents` takes a
+required `urns` list first (it greps inside documents already found, so it follows
+`search_documents`), and `save_document` requires a `document_type`. Both are fixed, and the
+sequence `search_documents` -> `grep_documents` -> `save_document` is confirmed working.
 
 ## How to submit it
 
