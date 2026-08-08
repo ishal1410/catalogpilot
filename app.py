@@ -92,8 +92,16 @@ def render_tool_calls(tool_calls) -> None:
 
 def ask(question: str) -> None:
     st.session_state.history.append({"role": "user", "text": question})
+    # A question is several model calls plus catalog round-trips, and on a
+    # throttled free tier the retries can push that into minutes. Without a
+    # spinner the page simply sits there looking broken, so say what is
+    # happening and why it might take a while.
     try:
-        answer = get_event_loop().run_until_complete(get_pilot().answer(question))
+        with st.spinner(
+            "Searching the catalog and tracing lineage… "
+            "(the free tier limits tokens per minute, so this can pause)"
+        ):
+            answer = get_event_loop().run_until_complete(get_pilot().answer(question))
     except CatalogPilotError as error:
         st.session_state.history.append({"role": "error", "text": str(error)})
         return
@@ -108,10 +116,18 @@ def ask(question: str) -> None:
 
 
 def save(entry: dict) -> None:
+    """Write an answer back to DataHub.
+
+    Called from the main script flow rather than from a button's `on_click`.
+    A callback runs before the page is rebuilt, so anything it draws — the
+    spinner, and the success or error message that tells the user whether
+    their catalog was actually written to — has nowhere to appear.
+    """
     title = new_insight_title(entry["question"])
     body = f"**Question**\n\n{entry['question']}\n\n**Answer**\n\n{entry['text']}"
     try:
-        get_event_loop().run_until_complete(get_pilot().save_insight(title, body))
+        with st.spinner(f"Saving “{title}” to DataHub…"):
+            get_event_loop().run_until_complete(get_pilot().save_insight(title, body))
     except (WriteBackError, CatalogPilotError) as error:
         st.error(str(error))
         return
@@ -153,12 +169,12 @@ for index, entry in enumerate(st.session_state.history):
         st.markdown(entry["text"])
         if entry["role"] == "assistant":
             render_tool_calls(entry.get("tool_calls", ()))
-            st.button(
-                "💾 Save as DataHub insight",
-                key=f"save-{index}",
-                on_click=save,
-                args=(entry,),
-            )
+            # Only answers that came from the catalog are worth writing back —
+            # offering to save a refusal would put "I could not answer that"
+            # into the knowledge base as an insight.
+            if entry.get("tool_calls"):
+                if st.button("💾 Save as DataHub insight", key=f"save-{index}"):
+                    save(entry)
 
 if prompt := st.chat_input("Ask about your catalog…"):
     ask(prompt)
