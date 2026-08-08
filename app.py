@@ -32,7 +32,28 @@ DEMO_QUESTIONS = [
     "If the raw orders table breaks tomorrow, which dashboards go down?",
 ]
 
-st.set_page_config(page_title="CatalogPilot", page_icon="🧭", layout="centered")
+st.set_page_config(page_title="CatalogPilot", page_icon="🧭", layout="wide")
+
+# Answers are full of URNs, and a URN is long: a table of them is wider than any
+# column Streamlit will give it, and the default is to clip the overflow — so the
+# identifier the user needs in order to go and look at the asset is the exact
+# thing that gets cut off. Let wide tables and code blocks scroll instead.
+st.markdown(
+    """
+    <style>
+      [data-testid="stMarkdownContainer"] table {
+        display: block;
+        overflow-x: auto;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+      [data-testid="stMarkdownContainer"] pre {
+        overflow-x: auto;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def get_event_loop() -> asyncio.AbstractEventLoop:
