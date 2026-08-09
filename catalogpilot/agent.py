@@ -467,9 +467,12 @@ class CatalogPilot:
         # call-level check as the best evidence available.
         written = result.result_for(SAVE_TOOL_NAME)
         if written is not None and not written.response.get("success", False):
-            reason = written.response.get("message") or "DataHub rejected the write."
+            reason = str(written.response.get("message") or "DataHub rejected the write")
+            # DataHub's messages arrive without terminating punctuation, which
+            # ran the two sentences together in the UI.
+            reason = reason.rstrip(". ") + "."
             raise WriteBackError(
-                f"The insight was not saved — DataHub rejected the write: {reason} "
+                f"The insight was not saved. DataHub rejected the write: {reason} "
                 "Your answer is unchanged."
             )
         return result

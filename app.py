@@ -144,16 +144,30 @@ st.markdown(
       [data-testid="stChatMessage"] {
         background: var(--surface); border: 1px solid var(--rule); border-radius: 3px;
       }
-      /* Cells wrap instead of running off the card. Scrolling is kept as a
-         fallback for a table too wide to wrap, but a clipped row with no
-         scrollbar in sight just reads as broken. */
+      /* Streamlit ships a red avatar for the reader and an orange one for the
+         agent, which belong to no palette on this page. Quiet outlines instead,
+         with the agent marked in the upstream violet. */
+      [data-testid="stChatMessageAvatarUser"],
+      [data-testid="stChatMessageAvatarAssistant"] {
+        background: var(--surface) !important; border: 1px solid var(--rule);
+        color: var(--slate) !important;
+      }
+      [data-testid="stChatMessageAvatarAssistant"] {
+        border-color: var(--upstream); color: var(--upstream) !important;
+      }
+      /* The table scrolls as a whole and cells stay on one line. Letting cells
+         wrap sounds kinder but a URN column takes all the width and squeezes
+         the rest to a few characters, so "orders" comes out stacked as o-r-d-e-r-s.
+         The scrollbar is always visible so a wide table reads as scrollable
+         rather than cut off. */
       [data-testid="stMarkdownContainer"] table {
         display: block; overflow-x: auto; max-width: 100%;
         font-family: 'IBM Plex Mono', monospace; font-size: .78rem;
+        scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
       }
       [data-testid="stMarkdownContainer"] td,
       [data-testid="stMarkdownContainer"] th {
-        overflow-wrap: anywhere; vertical-align: top;
+        white-space: nowrap; vertical-align: top;
       }
       [data-testid="stMarkdownContainer"] pre { overflow-x: auto; }
       [data-testid="stMarkdownContainer"] code {
