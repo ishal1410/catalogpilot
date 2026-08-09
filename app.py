@@ -118,9 +118,9 @@ st.markdown(
       .hop { position: relative; padding: 0 0 .7rem 0; }
       .hop:last-child { padding-bottom: 0; }
       .hop-n {
-        position: absolute; left: -1.15rem; top: .12rem; width: 11px; height: 11px;
+        position: absolute; left: -1.2rem; top: .1rem; width: 13px; height: 13px;
         border-radius: 50%; background: var(--surface); border: 1px solid var(--upstream);
-        font-family: 'IBM Plex Mono', monospace; font-size: .55rem; color: var(--upstream);
+        font-family: 'IBM Plex Mono', monospace; font-size: .62rem; color: var(--upstream);
         display: flex; align-items: center; justify-content: center; line-height: 1;
       }
       .hop-tool {
@@ -144,7 +144,27 @@ st.markdown(
 
       [data-testid="stChatMessage"] {
         background: var(--surface); border: 1px solid var(--rule); border-radius: 3px;
+        /* Answers contain wide tables, and without a gutter they run flush into
+           the card border, which reads as content escaping its container. */
+        padding-right: 1rem;
       }
+      /* The model writes its own headings. Left at Streamlit's defaults an
+         answer's "### Ownership Summary" renders near the size of the product
+         name itself, so a section of one reply outranks the whole page. Pulled
+         back below the masthead and given the display face, which is the only
+         other place it appears. */
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h1,
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h2,
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h3,
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h4 {
+        font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+        font-weight: 600; letter-spacing: -.01em; color: var(--ink);
+        margin: 1.1rem 0 .45rem; padding: 0;
+      }
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h1 { font-size: 1.2rem; }
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h2 { font-size: 1.1rem; }
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h3,
+      [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h4 { font-size: 1rem; }
       /* Streamlit ships a red avatar for the reader and an orange one for the
          agent, which belong to no palette on this page. Quiet outlines instead,
          with the agent marked in the upstream violet. */
@@ -425,7 +445,7 @@ for index, entry in enumerate(st.session_state.history):
                 # an answer is saved, say so instead of offering it again.
                 if entry.get("saved_as"):
                     st.caption(f"Saved to DataHub as “{entry['saved_as']}”.")
-                elif st.button("💾 Save as DataHub insight", key=f"save-{index}"):
+                elif st.button("Save as DataHub insight", key=f"save-{index}"):
                     save(entry)
 
 if not st.session_state.history:
