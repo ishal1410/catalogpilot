@@ -581,6 +581,67 @@ async def test_an_ungrounded_answer_is_retried_before_being_shown():
 
 
 @pytest.mark.asyncio
+async def test_the_app_searches_the_catalog_itself_when_the_model_will_not():
+    """A dead end is not an acceptable answer for a user who asked a fair question.
+
+    If the model keeps answering from its priors, CatalogPilot runs the catalog
+    search itself and asks again with the results in hand, so the reply is still
+    read from the catalog rather than guessed.
+    """
+    runner = ScriptedRunner(
+        [
+            [FakeEvent([FakePart(text="Recalled answer.")], final=True)],
+            [FakeEvent([FakePart(text="Recalled again.")], final=True)],
+            [FakeEvent([FakePart(text="Grounded from the search results.")], final=True)],
+        ]
+    )
+    searched = []
+
+    def fake_search(**kwargs):
+        searched.append(kwargs)
+        return {"searchResults": [{"entity": {"urn": "urn:li:dataset:orders"}}]}
+
+    pilot = CatalogPilot(runner, "session-1", search=fake_search)
+
+    result = await pilot.answer("what feeds orders?")
+
+    assert searched, "the app must look in the catalog rather than give up"
+    assert result.text == "Grounded from the search results."
+    assert result.called("search"), "the search it ran itself is evidence and must be shown"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_catalog_search_is_reported_not_dressed_up_as_an_answer():
+    """"hi" matches nothing. Feeding that to the model yields "total: 0" as prose."""
+    runner = ScriptedRunner([[FakeEvent([FakePart(text="Hello!")], final=True)]])
+
+    def empty_search(**kwargs):
+        return {"total": 0, "searchResults": []}
+
+    pilot = CatalogPilot(runner, "session-1", search=empty_search)
+
+    result = await pilot.answer("hi")
+
+    assert "could not answer" in result.text.lower()
+    assert result.tool_calls == ()
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_search_failing_does_not_crash_the_answer():
+    runner = ScriptedRunner([[FakeEvent([FakePart(text="Recalled answer.")], final=True)]])
+
+    def broken_search(**kwargs):
+        raise RuntimeError("GMS unreachable")
+
+    pilot = CatalogPilot(runner, "session-1", search=broken_search)
+
+    result = await pilot.answer("what feeds orders?")
+
+    assert "could not" in result.text.lower()
+    assert result.tool_calls == ()
+
+
+@pytest.mark.asyncio
 async def test_a_persistently_ungrounded_answer_is_reported_not_presented():
     """Showing a confident guess as if it came from the catalog is the worst outcome."""
     pilot, runner = make_pilot([FakeEvent([FakePart(text="Recalled answer.")], final=True)])

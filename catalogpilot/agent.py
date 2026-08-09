@@ -14,10 +14,13 @@ something is reported as a failure.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+logger = logging.getLogger(__name__)
 
 APP_NAME = "catalogpilot"
 USER_ID = "user"
@@ -41,6 +44,7 @@ DEFAULT_RETRY_DELAY_SECONDS = 30.0
 MAX_RETRY_DELAY_SECONDS = 75.0
 
 SAVE_TOOL_NAME = "save_document"
+SEARCH_TOOL_NAME = "search"
 
 # Sent when the model answered a catalog question without consulting the
 # catalog. Naming the failure plainly works better than repeating the original
@@ -161,6 +165,24 @@ def _reported_success(results: list[ToolResult], tool_name: str) -> bool:
         if result.name == tool_name:
             return bool(result.response.get("success", False))
     return False
+
+
+def _has_results(found: Any) -> bool:
+    """Whether a catalog search actually turned anything up.
+
+    A search that matched nothing still returns a perfectly good response object,
+    and feeding that to the model produces "no entities were found (total: 0)"
+    dressed up as an answer. Better to say plainly that the catalog has nothing.
+    """
+    if not found:
+        return False
+    if isinstance(found, dict):
+        if found.get("total") == 0:
+            return False
+        for key in ("searchResults", "results", "entities"):
+            if key in found:
+                return bool(found[key])
+    return True
 
 
 class Runner(Protocol):
@@ -284,9 +306,14 @@ class CatalogPilot:
         runner: Runner,
         session_id: str,
         sleep: Any = asyncio.sleep,
+        search: Any = None,
     ) -> None:
         self._runner = runner
         self._session_id = session_id
+        # The catalog search, callable directly. When the model answers without
+        # consulting the catalog, the app runs this itself rather than leaving
+        # the user at a dead end.
+        self._search = search
         # Injected so the retry behaviour can be tested without the suite
         # actually waiting out a throttling window.
         self._sleep = sleep
@@ -304,7 +331,10 @@ class CatalogPilot:
             app_name=APP_NAME,
             user_id=USER_ID,
         )
-        return cls(runner, session.id)
+        search = next(
+            (t for t in tools if getattr(t, "__name__", "") == SEARCH_TOOL_NAME), None
+        )
+        return cls(runner, session.id, search=search)
 
     async def _run_once(self, text: str, progress: _Progress) -> AgentAnswer:
         """Send one message and collect the answer plus its tool calls.
@@ -404,12 +434,19 @@ class CatalogPilot:
         if result.tool_calls:
             self._evidence_seen = True
         elif not self._evidence_seen:
+            # The model would not look, so look on its behalf. Refusing is only
+            # honest when the catalog has genuinely not been read; it is a poor
+            # answer to give someone who asked a fair question.
+            grounded = await self._answer_from_our_own_search(question)
+            if grounded is not None:
+                self._evidence_seen = True
+                return grounded
             return AgentAnswer(
                 text=(
-                    "I could not answer that from the catalog — I did not manage "
-                    "to look anything up, so anything I said would be a guess "
-                    "rather than a reading of your metadata. Try naming the "
-                    "dataset, dashboard or domain you have in mind."
+                    "I could not answer that from the catalog. Searching it for "
+                    "this question turned up nothing to read, so anything I said "
+                    "would be a guess. Try naming the dataset, dashboard or "
+                    "domain you have in mind."
                 ),
                 tool_calls=(),
             )
@@ -423,6 +460,43 @@ class CatalogPilot:
                 tool_calls=result.tool_calls,
             )
         return result
+
+    async def _answer_from_our_own_search(self, question: str) -> AgentAnswer | None:
+        """Search the catalog directly, then ask again with the results in hand.
+
+        Returns None when there is no search tool, the search fails, or it comes
+        back empty — the three cases where the catalog genuinely has not been
+        read and a refusal is the honest reply.
+        """
+        if self._search is None:
+            return None
+        try:
+            found = await asyncio.to_thread(self._search, query=question)
+        except Exception as error:  # noqa: BLE001 - a failed search is a non-answer
+            logger.warning("fallback catalog search failed: %s", error)
+            return None
+        if not _has_results(found):
+            return None
+
+        result = await self._run(
+            "You did not consult the catalog, so here is what a catalog search "
+            f"for this question returned:\n\n{found}\n\nAnswer the question using "
+            "only what is in those results, naming every asset by its URN. If the "
+            "results do not answer it, say so plainly. The question was:\n\n"
+            f"{question}"
+        )
+        if not result.text:
+            return None
+
+        # The search we ran is real evidence and belongs in the trace alongside
+        # anything the model went on to call for itself.
+        own = ToolCall(name=SEARCH_TOOL_NAME, args={"query": question})
+        own_result = ToolResult(name=SEARCH_TOOL_NAME, response={"searched": True})
+        return AgentAnswer(
+            text=result.text,
+            tool_calls=(own, *result.tool_calls),
+            tool_results=(own_result, *result.tool_results),
+        )
 
     async def save_insight(self, title: str, body: str) -> AgentAnswer:
         """Write an insight back into DataHub's knowledge base.
