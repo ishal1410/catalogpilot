@@ -298,6 +298,12 @@ def ask(question: str) -> None:
 
     question = question.strip()
     st.session_state.history.append({"role": "user", "text": question})
+
+    # Drawn now, not after the answer. Streamlit renders nothing until the
+    # script finishes, so without this the reader presses enter and watches a
+    # screen that does not even echo what they asked, for fourteen seconds.
+    with st.chat_message("user"):
+        st.markdown(question)
     # A question is several model calls plus catalog round-trips, and on a
     # throttled free tier the retries can push that into minutes. Without a
     # spinner the page simply sits there looking broken, so say what is
@@ -321,7 +327,7 @@ def ask(question: str) -> None:
     except CatalogPilotError as error:
         live.empty()
         st.session_state.history.append({"role": "error", "text": str(error)})
-        return
+        st.rerun()
     live.empty()
     st.session_state.history.append(
         {
@@ -331,6 +337,9 @@ def ask(question: str) -> None:
             "question": question,
         }
     )
+    # Redraw from history so the message echoed above is not drawn twice, and
+    # the progress line is replaced by the answer it was standing in for.
+    st.rerun()
 
 
 def save(entry: dict) -> None:
