@@ -1,0 +1,16 @@
+# Streamlit paints its own chrome (the chat bar, the header, form controls)
+# before any CSS we inject, so the palette has to be declared here or the input
+# bar renders near-black against a light page.
+[theme]
+base = "light"
+primaryColor = "#6B4FD8"
+backgroundColor = "#F6F7F5"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#101619"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

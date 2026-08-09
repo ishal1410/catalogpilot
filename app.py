@@ -11,6 +11,7 @@ configuration and quota failures into readable messages instead of tracebacks.
 from __future__ import annotations
 
 import asyncio
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -32,23 +33,145 @@ DEMO_QUESTIONS = [
     "If the raw orders table breaks tomorrow, which dashboards go down?",
 ]
 
-st.set_page_config(page_title="CatalogPilot", page_icon="🧭", layout="wide")
+st.set_page_config(page_title="CatalogPilot", page_icon="🧭", layout="centered")
 
-# Answers are full of URNs, and a URN is long: a table of them is wider than any
-# column Streamlit will give it, and the default is to clip the overflow — so the
-# identifier the user needs in order to go and look at the asset is the exact
-# thing that gets cut off. Let wide tables and code blocks scroll instead.
+# The palette carries meaning rather than mood: violet is upstream, teal is
+# downstream, matching the direction of the lineage the agent traces. Ink on cool
+# paper keeps long URNs legible, which is the one thing this interface cannot
+# afford to make hard to read.
+#
+# Wide tables and code blocks scroll rather than clip, because a URN is longer
+# than any column Streamlit will give it, and truncating one hides the exact
+# identifier the user needs in order to go and look at the asset.
 st.markdown(
     """
     <style>
-      [data-testid="stMarkdownContainer"] table {
-        display: block;
-        overflow-x: auto;
-        white-space: nowrap;
-        max-width: 100%;
+      @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+
+      :root {
+        --ink: #101619;
+        --slate: #5B6870;
+        --paper: #F6F7F5;
+        --surface: #FFFFFF;
+        --rule: #DCE0DA;
+        --upstream: #6B4FD8;
+        --downstream: #0E8C86;
       }
-      [data-testid="stMarkdownContainer"] pre {
-        overflow-x: auto;
+
+      [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background: var(--paper); }
+      [data-testid="stBottomBlockContainer"], [data-testid="stBottom"] > div { background: var(--paper); }
+      /* Streamlit renames this container between versions; match every spelling
+         so the reading column stays a column and not a full-width sprawl. */
+      [data-testid="stMainBlockContainer"], .stMainBlockContainer, .block-container {
+        max-width: 940px; padding-top: 2.4rem;
+      }
+
+      html, body, [data-testid="stAppViewContainer"] {
+        font-family: 'IBM Plex Sans', system-ui, sans-serif;
+        color: var(--ink);
+      }
+
+      /* Masthead: an instrument's label plate, not a hero banner. */
+      .cp-mast { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; }
+      .cp-name {
+        font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+        font-weight: 700; font-size: 2.15rem; letter-spacing: -.03em; line-height: 1;
+      }
+      .cp-role {
+        font-family: 'IBM Plex Mono', monospace; font-size: .74rem; letter-spacing: .14em;
+        text-transform: uppercase; color: var(--slate);
+      }
+      .cp-lede { color: var(--slate); font-size: .96rem; margin: .7rem 0 .55rem; max-width: 60ch; }
+      .cp-rule { height: 1px; background: var(--rule); margin: 0 0 .55rem; }
+      .cp-wire {
+        font-family: 'IBM Plex Mono', monospace; font-size: .72rem; color: var(--slate);
+        display: flex; gap: .5rem; align-items: center;
+      }
+      .cp-dot {
+        width: 6px; height: 6px; border-radius: 50%; background: var(--downstream);
+        display: inline-block;
+      }
+
+      /* Signature: the tool calls as a trace rail. They are an ordered sequence,
+         so they are numbered and joined by a line; the order is the argument. */
+      .trace { margin: .35rem 0 .2rem; }
+      .trace-head {
+        font-family: 'IBM Plex Mono', monospace; font-size: .7rem; letter-spacing: .13em;
+        text-transform: uppercase; color: var(--slate); margin-bottom: .6rem;
+      }
+      .trace-list { list-style: none; margin: 0; padding: 0 0 0 1.15rem; position: relative; }
+      .trace-list::before {
+        content: ""; position: absolute; left: 5px; top: .45rem; bottom: .45rem;
+        width: 1px; background: linear-gradient(var(--upstream), var(--downstream));
+      }
+      .hop { position: relative; padding: 0 0 .7rem 0; }
+      .hop:last-child { padding-bottom: 0; }
+      .hop-n {
+        position: absolute; left: -1.15rem; top: .12rem; width: 11px; height: 11px;
+        border-radius: 50%; background: var(--surface); border: 1px solid var(--upstream);
+        font-family: 'IBM Plex Mono', monospace; font-size: .55rem; color: var(--upstream);
+        display: flex; align-items: center; justify-content: center; line-height: 1;
+      }
+      .hop-tool {
+        font-family: 'IBM Plex Mono', monospace; font-size: .86rem; font-weight: 500;
+        color: var(--ink);
+      }
+      .hop-args { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .28rem; }
+      .arg {
+        font-family: 'IBM Plex Mono', monospace; font-size: .72rem;
+        border: 1px solid var(--rule); border-radius: 2px; background: var(--surface);
+        padding: .1rem .38rem; max-width: 100%; overflow-x: auto; white-space: nowrap;
+      }
+      .arg b { color: var(--downstream); font-weight: 500; }
+      /* Without a separator the chip reads "max_hops2"; the colon makes the
+         key/value boundary legible at this size. */
+      .arg b::after { content: ":"; opacity: .5; margin-right: .32rem; }
+
+      [data-testid="stChatMessage"] {
+        background: var(--surface); border: 1px solid var(--rule); border-radius: 3px;
+      }
+      [data-testid="stMarkdownContainer"] table {
+        display: block; overflow-x: auto; white-space: nowrap; max-width: 100%;
+        font-family: 'IBM Plex Mono', monospace; font-size: .8rem;
+      }
+      [data-testid="stMarkdownContainer"] pre { overflow-x: auto; }
+      [data-testid="stMarkdownContainer"] code {
+        font-family: 'IBM Plex Mono', monospace; font-size: .82em;
+      }
+
+      [data-testid="stSidebar"] { background: var(--surface); border-right: 1px solid var(--rule); }
+      [data-testid="stSidebar"] h3 {
+        font-family: 'IBM Plex Mono', monospace; font-size: .72rem; letter-spacing: .13em;
+        text-transform: uppercase; color: var(--slate); font-weight: 500;
+      }
+      .stButton button {
+        border-radius: 2px; border: 1px solid var(--rule); background: var(--surface);
+        color: var(--ink); text-align: left; font-size: .88rem; line-height: 1.35;
+        transition: border-color .12s ease, color .12s ease;
+      }
+      .stButton button:hover { border-color: var(--upstream); color: var(--upstream); }
+      .stButton button:focus-visible { outline: 2px solid var(--upstream); outline-offset: 2px; }
+
+      /* The empty state is where most sessions start, so it says what the
+         agent will do rather than leaving a void under the masthead. */
+      .cp-empty { margin: 3.2rem 0 0; max-width: 62ch; }
+      .cp-empty-title {
+        font-family: 'Bricolage Grotesque', system-ui, sans-serif;
+        font-size: 1.15rem; font-weight: 500; letter-spacing: -.015em; margin-bottom: .9rem;
+      }
+      .cp-steps { list-style: none; margin: 0; padding: 0; }
+      .cp-steps li {
+        display: flex; gap: .7rem; padding: .42rem 0; color: var(--slate); font-size: .92rem;
+        border-top: 1px solid var(--rule);
+      }
+      .cp-steps li:last-child { border-bottom: 1px solid var(--rule); }
+      .cp-steps .k {
+        font-family: 'IBM Plex Mono', monospace; font-size: .72rem; color: var(--upstream);
+        min-width: 4.6rem; padding-top: .12rem;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        * { animation: none !important; transition: none !important; }
       }
     </style>
     """,
@@ -81,13 +204,41 @@ def get_pilot() -> CatalogPilot:
 
 
 def render_tool_calls(tool_calls) -> None:
+    """Draw the catalog calls as an ordered trace.
+
+    These are the evidence the answer rests on, so they are shown rather than
+    tucked away, and shown in order: the agent searches, reads what it found,
+    then follows lineage. The sequence is the reasoning, so it is numbered and
+    joined by a rail instead of being listed as unrelated JSON blobs.
+    """
     if not tool_calls:
         return
-    names = ", ".join(f"`{call.name}`" for call in tool_calls)
-    with st.expander(f"Catalog tools called ({len(tool_calls)}): {names}"):
-        for call in tool_calls:
-            st.markdown(f"**{call.name}**")
-            st.json(call.args, expanded=False)
+
+    hops = []
+    for index, call in enumerate(tool_calls, 1):
+        args = "".join(
+            f'<span class="arg"><b>{escape(str(key))}</b>{escape(_short(value))}</span>'
+            for key, value in call.args.items()
+        )
+        hops.append(
+            f'<li class="hop"><span class="hop-n">{index}</span>'
+            f'<div class="hop-tool">{escape(call.name)}</div>'
+            f'<div class="hop-args">{args}</div></li>'
+        )
+
+    plural = "call" if len(tool_calls) == 1 else "calls"
+    st.markdown(
+        f'<div class="trace"><div class="trace-head">'
+        f"Evidence · {len(tool_calls)} catalog {plural}</div>"
+        f'<ol class="trace-list">{"".join(hops)}</ol></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _short(value, limit: int = 120) -> str:
+    """A tool argument at a glance, without letting one URN run off the page."""
+    text = str(value)
+    return text if len(text) <= limit else f"{text[:limit]}…"
 
 
 def ask(question: str) -> None:
@@ -134,10 +285,29 @@ def save(entry: dict) -> None:
     st.success(f"Saved to DataHub as “{title}”. Open http://localhost:9002 to see it.")
 
 
-st.title("🧭 CatalogPilot")
-st.caption(
-    "Ask your DataHub catalog anything — lineage, ownership, PII, impact. "
-    "Runs on a local DataHub and Gemini's free tier: no cloud tenant, no API bill."
+# Loaded before anything is drawn: the masthead reports which catalog and model
+# this session is wired to, and a misconfigured run should say so instead of
+# rendering a header for a connection it does not have.
+try:
+    CONFIG = load_config()
+except ConfigError as error:
+    st.error(str(error))
+    st.stop()
+
+st.markdown(
+    '<div class="cp-mast"><span class="cp-name">CatalogPilot</span>'
+    '<span class="cp-role">reads your catalog, writes back what it learns</span></div>'
+    '<p class="cp-lede">Ask about lineage, ownership, PII or impact. Every answer '
+    "shows the catalog calls behind it, and any answer worth keeping goes back "
+    "into DataHub as a document.</p>"
+    '<div class="cp-rule"></div>',
+    unsafe_allow_html=True,
+)
+st.markdown(
+    f'<div class="cp-wire"><span class="cp-dot"></span>'
+    f"<span>DataHub Core · {escape(CONFIG.gms_url)}</span>"
+    f"<span>·</span><span>{escape(CONFIG.gemini_model)}</span></div>",
+    unsafe_allow_html=True,
 )
 
 if find_skills_root(PROJECT_ROOT) is None:
@@ -148,12 +318,6 @@ if find_skills_root(PROJECT_ROOT) is None:
     )
 
 st.session_state.setdefault("history", [])
-
-try:
-    load_config()
-except ConfigError as error:
-    st.error(str(error))
-    st.stop()
 
 with st.sidebar:
     st.subheader("Try one")
@@ -175,6 +339,23 @@ for index, entry in enumerate(st.session_state.history):
             if entry.get("tool_calls"):
                 if st.button("💾 Save as DataHub insight", key=f"save-{index}"):
                     save(entry)
+
+if not st.session_state.history:
+    st.markdown(
+        '<div class="cp-empty">'
+        '<div class="cp-empty-title">Ask something. Here is what happens next.</div>'
+        '<ul class="cp-steps">'
+        '<li><span class="k">searches</span><span>the catalog for the assets your '
+        "question names</span></li>"
+        '<li><span class="k">traces</span><span>lineage upstream or downstream, and '
+        "reads owners and tags</span></li>"
+        '<li><span class="k">answers</span><span>with every asset named by URN, and '
+        "shows the calls it made</span></li>"
+        '<li><span class="k">saves</span><span>the answer back into DataHub when you '
+        "ask it to</span></li>"
+        "</ul></div>",
+        unsafe_allow_html=True,
+    )
 
 if prompt := st.chat_input("Ask about your catalog…"):
     ask(prompt)
