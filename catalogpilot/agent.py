@@ -135,6 +135,34 @@ class AgentAnswer:
         return None
 
 
+@dataclass
+class _Progress:
+    """Evidence gathered so far, kept across retries of the same message.
+
+    ADK appends every event to the session before yielding it, so a tool the
+    stream already described has really run — even if the turn then dies. Held
+    outside `_run_once` so a throttle mid-stream cannot discard the record of it.
+    """
+
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_results: list[ToolResult] = field(default_factory=list)
+
+    def answer(self, text: str = "") -> AgentAnswer:
+        return AgentAnswer(
+            text=text.strip(),
+            tool_calls=tuple(self.tool_calls),
+            tool_results=tuple(self.tool_results),
+        )
+
+
+def _reported_success(results: list[ToolResult], tool_name: str) -> bool:
+    """Whether the named tool's most recent result said the operation succeeded."""
+    for result in reversed(results):
+        if result.name == tool_name:
+            return bool(result.response.get("success", False))
+    return False
+
+
 class Runner(Protocol):
     """The slice of google.adk.runners.Runner that CatalogPilot uses."""
 
@@ -278,11 +306,16 @@ class CatalogPilot:
         )
         return cls(runner, session.id)
 
-    async def _run_once(self, text: str) -> AgentAnswer:
-        """Send one message and collect the answer plus its tool calls."""
+    async def _run_once(self, text: str, progress: _Progress) -> AgentAnswer:
+        """Send one message and collect the answer plus its tool calls.
+
+        Evidence is recorded into `progress` as it arrives rather than returned
+        at the end, so an exception part-way through the stream does not throw
+        away the record of tools that already ran.
+        """
         final_text = ""
-        tool_calls: list[ToolCall] = []
-        tool_results: list[ToolResult] = []
+        tool_calls = progress.tool_calls
+        tool_results = progress.tool_results
 
         async for event in self._runner.run_async(
             user_id=USER_ID,
@@ -314,24 +347,30 @@ class CatalogPilot:
                     if getattr(part, "text", None):
                         final_text = part.text
 
-        return AgentAnswer(
-            text=final_text.strip(),
-            tool_calls=tuple(tool_calls),
-            tool_results=tuple(tool_results),
-        )
+        return progress.answer(final_text)
 
-    async def _run(self, text: str) -> AgentAnswer:
+    async def _run(self, text: str, succeed_on: str | None = None) -> AgentAnswer:
         """Send one message, retrying briefly if the free tier throttles us.
 
         The limit that actually binds on the free tier is input tokens per
         minute, so waiting out the window the API asks for is usually enough to
         get a real answer. Only once the retries are exhausted does the throttle
         become the user's problem.
+
+        `succeed_on` names a tool whose success ends the run immediately. Pass it
+        for a message that writes: once that write is confirmed, resending the
+        instruction would perform it twice, and reporting the throttle would deny
+        a write that already exists.
         """
+        progress = _Progress()
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             try:
-                return await self._run_once(text)
+                return await self._run_once(text, progress)
             except Exception as error:  # noqa: BLE001 - reported, never raised raw
+                if succeed_on is not None and _reported_success(
+                    progress.tool_results, succeed_on
+                ):
+                    return progress.answer()
                 if not _is_rate_limit(error):
                     raise CatalogPilotError(
                         f"Could not reach the catalog or the model: {error}"
@@ -408,7 +447,8 @@ class CatalogPilot:
             "the user has already asked for this to be saved.\n\n"
             f"title: {title}\n\n"
             f"content:\n{body}\n\n"
-            "Reply with one short sentence confirming the save."
+            "Reply with one short sentence confirming the save.",
+            succeed_on=SAVE_TOOL_NAME,
         )
 
         if not result.called(SAVE_TOOL_NAME):

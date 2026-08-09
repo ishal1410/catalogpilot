@@ -26,6 +26,42 @@ def test_no_skills_installed_falls_back(tmp_path):
     assert build_instruction(tmp_path) == FALLBACK_INSTRUCTION
 
 
+def test_plural_headings_are_dropped_like_their_singular_form():
+    """Upstream can pluralise a heading; the agent must not inherit CLI-only guidance.
+
+    'Sub-Agent' and 'Installation' are already dropped, so the plural forms
+    describing the same inapplicable tooling have to go too.
+    """
+    text = (
+        "Intro paragraph.\n\n"
+        "## Sub-Agents\n\nDelegate to a Claude Code sub-agent.\n\n"
+        "## Multi-Agents\n\nRun several agents.\n\n"
+        "## Installations\n\nInstall the CLI.\n\n"
+        "## Step 1: Search\n\nKeep this.\n"
+    )
+
+    kept = strip_inapplicable_sections(text)
+
+    assert "Step 1: Search" in kept
+    assert "Keep this." in kept
+    assert "Sub-Agents" not in kept
+    assert "Multi-Agents" not in kept
+    assert "Installations" not in kept
+
+
+def test_a_skill_that_is_not_valid_utf8_is_skipped_not_raised(tmp_path):
+    """read_text raises UnicodeDecodeError, which is a ValueError, not an OSError.
+
+    Uncaught it escapes build_instruction into the Streamlit UI as a traceback,
+    which is exactly what this module promises never to do.
+    """
+    skill_dir = tmp_path / ".agents" / "skills" / RELEVANT_SKILLS[0]
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_bytes(b"## Step 1\n\n\xff\xfe not valid utf-8\n")
+
+    assert build_instruction(tmp_path) == FALLBACK_INSTRUCTION
+
+
 def test_finds_no_root_when_not_installed(tmp_path):
     assert find_skills_root(tmp_path) is None
 

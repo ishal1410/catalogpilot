@@ -30,8 +30,8 @@ from pathlib import Path
 # able to. What remains is the judgement — how to classify intent, which filters
 # to reach for, how to read lineage — which is the part worth having.
 _SKIPPED_SECTION_PATTERN = re.compile(
-    r"\b(cli|command.line|claude code|multi.agent|sub.?agent|delegat\w*|"
-    r"not this skill|installation|troubleshoot\w*)\b",
+    r"\b(cli|command.line|claude code|multi.agent\w*|sub.?agent\w*|delegat\w*|"
+    r"not this skill|installation\w*|troubleshoot\w*)\b",
     re.IGNORECASE,
 )
 
@@ -109,7 +109,9 @@ def _read_skill(skills_root: Path, name: str) -> str | None:
     skill_file = skills_root / name / "SKILL.md"
     try:
         text = skill_file.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # UnicodeDecodeError is a ValueError, not an OSError: a corrupted
+        # SKILL.md would otherwise surface in the UI as a raw traceback.
         return None
     return strip_inapplicable_sections(text) or None
 

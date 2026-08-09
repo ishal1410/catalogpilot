@@ -60,10 +60,20 @@ class FakeRunner:
     request that eventually succeeds looks like.
     """
 
-    def __init__(self, events=None, error=None, errors_then_events=None):
+    def __init__(
+        self,
+        events=None,
+        error=None,
+        errors_then_events=None,
+        error_after_events=None,
+    ):
         self._events = events or []
         self._error = error
         self._pending_errors = list(errors_then_events or [])
+        # A throttle that lands mid-stream, after events have already been
+        # yielded — and, because ADK persists each event before yielding it,
+        # after any tool those events describe has already run for real.
+        self._error_after_events = error_after_events
         self.sent: list[str] = []
         self.run_configs: list = []
         self.run_count = 0
@@ -73,6 +83,7 @@ class FakeRunner:
         self.run_configs.append(run_config)
         self.run_count += 1
         events, error = self._events, self._error
+        mid_stream = self._error_after_events
         pending = self._pending_errors.pop(0) if self._pending_errors else None
 
         async def stream():
@@ -82,6 +93,8 @@ class FakeRunner:
                 raise error
             for event in events:
                 yield event
+            if mid_stream is not None:
+                raise mid_stream
 
         return stream()
 
@@ -95,13 +108,18 @@ def plain_text_messages(monkeypatch):
     )
 
 
-def make_pilot(events=None, error=None, errors_then_events=None):
+def make_pilot(events=None, error=None, errors_then_events=None, error_after_events=None):
     """Build a pilot whose retry waits are recorded rather than actually slept.
 
     Without this the rate-limit tests would spend the full backoff window
     sleeping, and the recorded delays would go unchecked.
     """
-    runner = FakeRunner(events=events, error=error, errors_then_events=errors_then_events)
+    runner = FakeRunner(
+        events=events,
+        error=error,
+        errors_then_events=errors_then_events,
+        error_after_events=error_after_events,
+    )
     slept: list[float] = []
 
     async def fake_sleep(seconds):
@@ -395,6 +413,72 @@ async def test_save_insight_still_accepts_a_call_with_no_result_event():
     result = await pilot.save_insight("T", "body")
 
     assert result.called(SAVE_TOOL_NAME)
+
+
+def throttled():
+    return RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+
+
+def saved_then_throttled():
+    """The write lands, then the turn is throttled before the model can confirm.
+
+    ADK appends each event to the session before yielding it, so by the time the
+    429 surfaces the document really has been written to DataHub.
+    """
+    return [
+        FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+        responded(
+            SAVE_TOOL_NAME,
+            {"success": True, "urn": "urn:li:document:abc", "message": "Successfully created"},
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_already_succeeded_is_not_sent_again():
+    """Resending the save instruction after a confirmed write duplicates the document."""
+    pilot, runner = make_pilot(
+        events=saved_then_throttled(), error_after_events=throttled()
+    )
+
+    await pilot.save_insight("T", "body")
+
+    assert runner.run_count == 1, "the write already landed; it must not be reissued"
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_already_succeeded_is_not_reported_as_a_failure():
+    """Telling the user 'not saved' when the document exists is the bug we just fixed, inverted."""
+    pilot, _ = make_pilot(events=saved_then_throttled(), error_after_events=throttled())
+
+    result = await pilot.save_insight("T", "body")
+
+    assert result.called(SAVE_TOOL_NAME)
+    assert result.result_for(SAVE_TOOL_NAME).response["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_with_no_write_behind_it_still_retries_and_reports():
+    """The new short-circuit must not swallow a genuine rate limit."""
+    pilot, runner = make_pilot(error=throttled())
+
+    with pytest.raises(RateLimitedError):
+        await pilot.save_insight("T", "body")
+
+    assert runner.run_count == MAX_RATE_LIMIT_RETRIES + 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_behind_a_throttle_is_still_a_failure():
+    """A save_document that returned success=False is not a reason to stop retrying."""
+    events = [
+        FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+        responded(SAVE_TOOL_NAME, {"success": False, "urn": None, "message": "nope"}),
+    ]
+    pilot, _ = make_pilot(events=events, error_after_events=throttled())
+
+    with pytest.raises((RateLimitedError, WriteBackError)):
+        await pilot.save_insight("T", "body")
 
 
 @pytest.mark.asyncio
