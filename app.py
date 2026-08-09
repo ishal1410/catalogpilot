@@ -75,8 +75,16 @@ st.markdown(
       /* Constrain the reading column, but leave the top padding alone: Streamlit
          sizes it to clear its own fixed header, and overriding it hid the
          masthead behind that header on narrow viewports. */
+      /* Wide, because the content is wide: answers are tables of URNs, and at
+         760px they scrolled while 350px of margin sat empty on either side.
+         Prose keeps its own narrower measure below, so only the data spreads. */
       [data-testid="stMainBlockContainer"], .stMainBlockContainer, .block-container {
-        max-width: 760px;
+        max-width: 1120px; padding-left: 2rem; padding-right: 2rem;
+      }
+      /* The chat box lives in its own container with its own width. Left alone
+         it sits in a different column from everything above it. */
+      [data-testid="stBottomBlockContainer"] {
+        max-width: 1120px; padding-left: 2rem; padding-right: 2rem;
       }
 
       html, body, [data-testid="stAppViewContainer"] {
@@ -96,7 +104,14 @@ st.markdown(
       }
       /* One measure for everything in the reading column. Three different widths
          on one screen is the fastest way to make a layout look accidental. */
-      .cp-lede, .cp-rule, .cp-wire, .cp-empty { max-width: var(--measure); }
+      /* Structure spans the column; prose does not. A line of text 1,100px
+         wide is roughly 130 characters, which is unreadable however much room
+         the screen has. */
+      .cp-rule, .cp-wire, .cp-empty { max-width: var(--measure); }
+      /* Only the running paragraph is held back. The step rows are a table of
+         labels, not prose, so capping them left a ragged right edge against the
+         buttons directly below. */
+      .cp-lede { max-width: 74ch; }
       .cp-lede { color: var(--slate); font-size: .96rem; margin: .7rem 0 .6rem; }
       .cp-rule { height: 1px; background: var(--rule); margin: 0 0 .55rem; }
       .cp-wire {
