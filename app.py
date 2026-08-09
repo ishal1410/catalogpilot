@@ -188,6 +188,16 @@ st.markdown(
       .stButton button:hover { border-color: var(--upstream); color: var(--upstream); }
       .stButton button:focus-visible { outline: 2px solid var(--upstream); outline-offset: 2px; }
 
+      /* Live progress while the agent works. Monospace because it names tools,
+         quiet because it is scaffolding that disappears when the answer lands. */
+      .cp-live {
+        font-family: 'IBM Plex Mono', monospace; font-size: .78rem; color: var(--upstream);
+        border-left: 2px solid var(--upstream); padding: .1rem 0 .1rem .6rem; margin: .2rem 0;
+      }
+      .cp-live code {
+        font-family: 'IBM Plex Mono', monospace; background: none; color: var(--downstream);
+      }
+
       /* The empty state is where most sessions start, so it says what the
          agent will do rather than leaving a void under the masthead. */
       .cp-empty { margin: 2.4rem 0 0; }
@@ -292,15 +302,27 @@ def ask(question: str) -> None:
     # throttled free tier the retries can push that into minutes. Without a
     # spinner the page simply sits there looking broken, so say what is
     # happening and why it might take a while.
+    # An answer is four round-trips to the model, and the model is 91% of the
+    # wait. Naming each catalog call as it happens is the only sign of life the
+    # reader gets before the text lands; a bare spinner reads as a hang.
+    live = st.empty()
+    done: list[str] = []
+
+    def note(tool_name: str) -> None:
+        done.append(tool_name)
+        steps = " → ".join(f"`{name}`" for name in done)
+        live.markdown(f"<div class='cp-live'>{steps} …</div>", unsafe_allow_html=True)
+
     try:
-        with st.spinner(
-            "Searching the catalog and tracing lineage… "
-            "(the free tier limits tokens per minute, so this can pause)"
-        ):
-            answer = get_event_loop().run_until_complete(get_pilot().answer(question))
+        with st.spinner("Reading the catalog… (the free tier can pause mid-answer)"):
+            answer = get_event_loop().run_until_complete(
+                get_pilot().answer(question, on_progress=note)
+            )
     except CatalogPilotError as error:
+        live.empty()
         st.session_state.history.append({"role": "error", "text": str(error)})
         return
+    live.empty()
     st.session_state.history.append(
         {
             "role": "assistant",

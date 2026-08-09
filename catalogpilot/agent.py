@@ -164,6 +164,16 @@ class _Progress:
         )
 
 
+def _notify(on_progress: Any, tool_name: str) -> None:
+    """Report a catalog call as it starts. A UI that raises must not kill the run."""
+    if on_progress is None:
+        return
+    try:
+        on_progress(tool_name)
+    except Exception as error:  # noqa: BLE001 - progress is cosmetic
+        logger.warning("progress callback failed: %s", error)
+
+
 def _reported_success(results: list[ToolResult], tool_name: str) -> bool:
     """Whether the named tool's most recent result said the operation succeeded."""
     for result in reversed(results):
@@ -361,7 +371,9 @@ class CatalogPilot:
         )
         return cls(runner, session.id, search=search)
 
-    async def _run_once(self, text: str, progress: _Progress) -> AgentAnswer:
+    async def _run_once(
+        self, text: str, progress: _Progress, on_progress: Any = None
+    ) -> AgentAnswer:
         """Send one message and collect the answer plus its tool calls.
 
         Evidence is recorded into `progress` as it arrives rather than returned
@@ -385,6 +397,10 @@ class CatalogPilot:
                     tool_calls.append(
                         ToolCall(name=call.name, args=dict(call.args or {}))
                     )
+                    # Emitted as it happens: the model spends most of the wait,
+                    # so naming the call in flight is the only sign of life the
+                    # reader gets before the answer lands.
+                    _notify(on_progress, call.name)
                 # ADK yields a second event carrying what the tool returned. A
                 # tool that reports failure in its return value rather than by
                 # raising is invisible without it.
@@ -404,7 +420,9 @@ class CatalogPilot:
 
         return progress.answer(final_text)
 
-    async def _run(self, text: str, succeed_on: str | None = None) -> AgentAnswer:
+    async def _run(
+        self, text: str, succeed_on: str | None = None, on_progress: Any = None
+    ) -> AgentAnswer:
         """Send one message, retrying briefly if the free tier throttles us.
 
         The limit that actually binds on the free tier is input tokens per
@@ -420,7 +438,7 @@ class CatalogPilot:
         progress = _Progress()
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             try:
-                return await self._run_once(text, progress)
+                return await self._run_once(text, progress, on_progress)
             except Exception as error:  # noqa: BLE001 - reported, never raised raw
                 if succeed_on is not None and _reported_success(
                     progress.tool_results, succeed_on
@@ -440,7 +458,7 @@ class CatalogPilot:
 
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def answer(self, question: str) -> AgentAnswer:
+    async def answer(self, question: str, on_progress: Any = None) -> AgentAnswer:
         """Answer a catalog question, insisting the answer come from the catalog.
 
         A smaller model will sometimes answer a catalog question straight from
@@ -451,10 +469,12 @@ class CatalogPilot:
         without ever touching the catalog is pushed back once, and reported
         rather than presented if the retry also comes back empty-handed.
         """
-        result = await self._run(question)
+        result = await self._run(question, on_progress=on_progress)
 
         if not result.tool_calls and not self._evidence_seen:
-            result = await self._run(UNGROUNDED_RETRY_PROMPT.format(question=question))
+            result = await self._run(
+                UNGROUNDED_RETRY_PROMPT.format(question=question), on_progress=on_progress
+            )
 
         if result.tool_calls:
             self._evidence_seen = True
@@ -462,7 +482,7 @@ class CatalogPilot:
             # The model would not look, so look on its behalf. Refusing is only
             # honest when the catalog has genuinely not been read; it is a poor
             # answer to give someone who asked a fair question.
-            grounded = await self._answer_from_our_own_search(question)
+            grounded = await self._answer_from_our_own_search(question, on_progress)
             if grounded is not None:
                 self._evidence_seen = True
                 return grounded
@@ -486,7 +506,9 @@ class CatalogPilot:
             )
         return result
 
-    async def _answer_from_our_own_search(self, question: str) -> AgentAnswer | None:
+    async def _answer_from_our_own_search(
+        self, question: str, on_progress: Any = None
+    ) -> AgentAnswer | None:
         """Search the catalog directly, then ask again with the results in hand.
 
         Returns None when there is no search tool, the search fails, or it comes
@@ -495,6 +517,7 @@ class CatalogPilot:
         """
         if self._search is None:
             return None
+        _notify(on_progress, SEARCH_TOOL_NAME)
         try:
             found = await asyncio.to_thread(self._search, query=question)
         except Exception as error:  # noqa: BLE001 - a failed search is a non-answer

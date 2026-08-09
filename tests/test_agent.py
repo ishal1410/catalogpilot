@@ -491,6 +491,65 @@ async def test_save_insight_requires_a_title():
         await pilot.save_insight("   ", "body")
 
 
+class TestLiveProgress:
+    """Fourteen seconds of blank spinner reads as broken; the work is visible."""
+
+    @pytest.mark.asyncio
+    async def test_each_catalog_call_is_reported_while_it_happens(self):
+        seen = []
+        pilot, _ = make_pilot(
+            [
+                FakeEvent([FakePart(function_call=FakeCall("search", {"query": "orders"}))]),
+                FakeEvent([FakePart(function_call=FakeCall("get_lineage", {"urn": "x"}))]),
+                FakeEvent([FakePart(text="Answer.")], final=True),
+            ]
+        )
+
+        await pilot.answer("what feeds orders?", on_progress=seen.append)
+
+        assert "search" in seen
+        assert "get_lineage" in seen
+
+    @pytest.mark.asyncio
+    async def test_progress_arrives_before_the_answer_returns(self):
+        """Reporting them all at the end would be no better than the spinner."""
+        order = []
+        pilot, _ = make_pilot(
+            [
+                FakeEvent([FakePart(function_call=FakeCall("search", {"query": "o"}))]),
+                FakeEvent([FakePart(text="Answer.")], final=True),
+            ]
+        )
+
+        def note(name):
+            order.append(("progress", name))
+
+        result = await pilot.answer("q", on_progress=note)
+        order.append(("returned", result.text))
+
+        assert order[0] == ("progress", "search")
+        assert order[-1] == ("returned", "Answer.")
+
+    @pytest.mark.asyncio
+    async def test_a_broken_progress_callback_does_not_break_the_answer(self):
+        def explode(name):
+            raise RuntimeError("UI blew up")
+
+        pilot, _ = make_pilot(
+            grounded(FakeEvent([FakePart(text="Answer.")], final=True))
+        )
+
+        result = await pilot.answer("q", on_progress=explode)
+
+        assert result.text == "Answer."
+
+    @pytest.mark.asyncio
+    async def test_answering_without_a_callback_still_works(self):
+        pilot, _ = make_pilot(grounded(FakeEvent([FakePart(text="Answer.")], final=True)))
+
+        assert (await pilot.answer("q")).text == "Answer."
+
+
 class TestQuestionGuard:
     """What someone types before they know what the app is for."""
 
