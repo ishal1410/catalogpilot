@@ -26,10 +26,10 @@ from catalogpilot.agent import (
 
 
 class FakePart:
-    def __init__(self, text=None, function_call=None):
+    def __init__(self, text=None, function_call=None, function_response=None):
         self.text = text
         self.function_call = function_call
-        self.function_response = None
+        self.function_response = function_response
 
 
 class FakeCall:
@@ -308,6 +308,93 @@ async def test_save_insight_fails_when_model_only_claims_to_have_saved():
         await pilot.save_insight("T", "body")
 
     assert SAVE_TOOL_NAME in str(excinfo.value)
+
+
+class FakeResponse:
+    """A tool result as ADK delivers it: `part.function_response.response`."""
+
+    def __init__(self, name, response):
+        self.name = name
+        self.response = response
+
+
+def responded(name, response):
+    """The response event ADK yields after a tool runs."""
+    return FakeEvent([FakePart(function_response=FakeResponse(name, response))])
+
+
+@pytest.mark.asyncio
+async def test_save_insight_fails_when_the_write_tool_reports_failure():
+    """save_document reports a failed write by returning success=False, not by raising.
+
+    Its own body wraps the upsert in `except Exception` and returns
+    {"success": False}, so DataHub being down or the token lacking write
+    permission both come back as an ordinary result. Trusting the call alone
+    tells the user their answer was saved when nothing was written.
+    """
+    pilot, _ = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            responded(
+                SAVE_TOOL_NAME,
+                {"success": False, "urn": None, "message": "Error saving document: 500"},
+            ),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    with pytest.raises(WriteBackError):
+        await pilot.save_insight("T", "body")
+
+
+@pytest.mark.asyncio
+async def test_save_insight_surfaces_the_reason_the_write_failed():
+    pilot, _ = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            responded(
+                SAVE_TOOL_NAME,
+                {"success": False, "urn": None, "message": "title cannot be empty"},
+            ),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    with pytest.raises(WriteBackError, match="title cannot be empty"):
+        await pilot.save_insight("T", "body")
+
+
+@pytest.mark.asyncio
+async def test_save_insight_succeeds_when_the_write_tool_reports_success():
+    pilot, _ = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            responded(
+                SAVE_TOOL_NAME,
+                {"success": True, "urn": "urn:li:document:abc", "message": "Successfully created"},
+            ),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    result = await pilot.save_insight("T", "body")
+
+    assert result.called(SAVE_TOOL_NAME)
+
+
+@pytest.mark.asyncio
+async def test_save_insight_still_accepts_a_call_with_no_result_event():
+    """Not every runner surfaces tool results; absence must not fail a real save."""
+    pilot, _ = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    result = await pilot.save_insight("T", "body")
+
+    assert result.called(SAVE_TOOL_NAME)
 
 
 @pytest.mark.asyncio

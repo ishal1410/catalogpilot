@@ -100,6 +100,19 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class ToolResult:
+    """What a tool returned, as ADK reports it back in the event stream.
+
+    Kept separate from ToolCall because a request and its outcome are different
+    evidence: `save_document` reports a failed write by *returning*
+    `{"success": False}`, never by raising, so the call alone proves nothing.
+    """
+
+    name: str
+    response: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class AgentAnswer:
     """An answer plus the catalog calls that produced it.
 
@@ -109,9 +122,17 @@ class AgentAnswer:
 
     text: str
     tool_calls: tuple[ToolCall, ...] = ()
+    tool_results: tuple[ToolResult, ...] = ()
 
     def called(self, tool_name: str) -> bool:
         return any(call.name == tool_name for call in self.tool_calls)
+
+    def result_for(self, tool_name: str) -> ToolResult | None:
+        """The last result the named tool returned, or None if it reported none."""
+        for result in reversed(self.tool_results):
+            if result.name == tool_name:
+                return result
+        return None
 
 
 class Runner(Protocol):
@@ -261,6 +282,7 @@ class CatalogPilot:
         """Send one message and collect the answer plus its tool calls."""
         final_text = ""
         tool_calls: list[ToolCall] = []
+        tool_results: list[ToolResult] = []
 
         async for event in self._runner.run_async(
             user_id=USER_ID,
@@ -275,13 +297,28 @@ class CatalogPilot:
                     tool_calls.append(
                         ToolCall(name=call.name, args=dict(call.args or {}))
                     )
+                # ADK yields a second event carrying what the tool returned. A
+                # tool that reports failure in its return value rather than by
+                # raising is invisible without it.
+                response = getattr(part, "function_response", None)
+                if response is not None:
+                    tool_results.append(
+                        ToolResult(
+                            name=response.name,
+                            response=dict(getattr(response, "response", None) or {}),
+                        )
+                    )
 
             if event.is_final_response() and content is not None:
                 for part in getattr(content, "parts", None) or ():
                     if getattr(part, "text", None):
                         final_text = part.text
 
-        return AgentAnswer(text=final_text.strip(), tool_calls=tuple(tool_calls))
+        return AgentAnswer(
+            text=final_text.strip(),
+            tool_calls=tuple(tool_calls),
+            tool_results=tuple(tool_results),
+        )
 
     async def _run(self, text: str) -> AgentAnswer:
         """Send one message, retrying briefly if the free tier throttles us.
@@ -378,6 +415,21 @@ class CatalogPilot:
             raise WriteBackError(
                 f"The insight was not saved — the agent never called {SAVE_TOOL_NAME}. "
                 "Check that DataHub is running and the token has write permission. "
+                "Your answer is unchanged."
+            )
+
+        # Calling the tool is not the same as the write landing. `save_document`
+        # catches everything, including the upsert itself, and reports failure by
+        # returning {"success": False} — so DataHub being down or a token without
+        # write permission arrive as an ordinary result the model will happily
+        # summarise as "saved". Believe the result, not the call, whenever the
+        # runner gives us one; a runner that surfaces no result leaves the older
+        # call-level check as the best evidence available.
+        written = result.result_for(SAVE_TOOL_NAME)
+        if written is not None and not written.response.get("success", False):
+            reason = written.response.get("message") or "DataHub rejected the write."
+            raise WriteBackError(
+                f"The insight was not saved — DataHub rejected the write: {reason} "
                 "Your answer is unchanged."
             )
         return result
