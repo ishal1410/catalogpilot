@@ -22,6 +22,7 @@ from catalogpilot.agent import (
     RateLimitedError,
     WriteBackError,
     check_question,
+    greeting_reply,
     new_insight_title,
     select_tools,
 )
@@ -548,6 +549,31 @@ class TestLiveProgress:
         pilot, _ = make_pilot(grounded(FakeEvent([FakePart(text="Answer.")], final=True)))
 
         assert (await pilot.answer("q")).text == "Answer."
+
+
+class TestGreetings:
+    """"hi" is not a catalog question, and answering it like one is expensive.
+
+    Left to the agent, "hi" triggered a wildcard search across the whole
+    catalog and an answer that name-dropped an unrelated dataset URN: model
+    calls and a chunk of the per-minute token budget spent to say hello.
+    """
+
+    def test_a_greeting_is_answered_without_the_model(self):
+        for greeting in ["hi", "Hello", "hey", "yo", "  hi  ", "hello!", "thanks"]:
+            assert greeting_reply(greeting) is not None, greeting
+
+    def test_the_reply_says_what_to_ask_for(self):
+        assert "lineage" in greeting_reply("hi").lower()
+
+    def test_a_real_question_is_not_swallowed(self):
+        for question in [
+            "Which tables feed the orders fact table?",
+            "hi, which tables feed orders?",
+            "who owns customers",
+            "what data do we have?",
+        ]:
+            assert greeting_reply(question) is None, question
 
 
 class TestQuestionGuard:

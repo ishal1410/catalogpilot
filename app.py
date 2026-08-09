@@ -21,6 +21,7 @@ from catalogpilot.agent import (
     CatalogPilotError,
     WriteBackError,
     check_question,
+    greeting_reply,
     new_insight_title,
 )
 from catalogpilot.config import ConfigError, load_config
@@ -360,6 +361,14 @@ def ask(question: str) -> None:
     # screen that does not even echo what they asked, for fourteen seconds.
     with st.chat_message("user"):
         st.markdown(question)
+
+    # Small talk is answered here, without a model call. Sending "hi" to the
+    # agent cost a wildcard search of the whole catalog and an answer quoting
+    # an unrelated URN.
+    hello = greeting_reply(question)
+    if hello is not None:
+        st.session_state.history.append({"role": "assistant", "text": hello})
+        st.rerun()
     # A question is several model calls plus catalog round-trips, and on a
     # throttled free tier the retries can push that into minutes. Without a
     # spinner the page simply sits there looking broken, so say what is

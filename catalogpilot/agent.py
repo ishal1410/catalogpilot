@@ -182,6 +182,36 @@ def _reported_success(results: list[ToolResult], tool_name: str) -> bool:
     return False
 
 
+# Small talk, not catalog questions. Left to the agent, "hi" produced a
+# wildcard search across the whole catalog and an answer name-dropping an
+# unrelated dataset URN, which costs model calls and a slice of the
+# per-minute token budget to say hello.
+_GREETINGS = frozenset(
+    {
+        "hi", "hii", "hey", "heya", "hello", "helo", "yo", "hiya", "sup",
+        "hola", "namaste", "good morning", "good afternoon", "good evening",
+        "thanks", "thank you", "thx", "ty", "ok", "okay", "cool", "nice",
+        "test", "testing", "ping",
+    }
+)
+
+GREETING_REPLY = (
+    "I read your DataHub catalog and answer from what is in it. Ask about "
+    "lineage, ownership, PII or impact, or pick one of the questions above."
+)
+
+
+def greeting_reply(question: str) -> str | None:
+    """A short reply for small talk, or None if this is a real question.
+
+    Matched on the whole message rather than a prefix: "hi, which tables feed
+    orders?" is a question with a greeting attached, and answering it with
+    hello would be worse than the wildcard search this avoids.
+    """
+    cleaned = question.strip().strip("?!.,").lower()
+    return GREETING_REPLY if cleaned in _GREETINGS else None
+
+
 def check_question(question: str) -> str | None:
     """Why this question cannot be sent, or None if it can.
 
