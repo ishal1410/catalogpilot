@@ -56,6 +56,10 @@ st.markdown(
         --rule: #DCE0DA;
         --upstream: #6B4FD8;
         --downstream: #0E8C86;
+        /* The container is the measure. Streamlit sizes the chat input to the
+           block container, so anything narrower leaves the input floating in a
+           different column from the text above it. */
+        --measure: 100%;
       }
 
       [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background: var(--paper); }
@@ -66,7 +70,7 @@ st.markdown(
          sizes it to clear its own fixed header, and overriding it hid the
          masthead behind that header on narrow viewports. */
       [data-testid="stMainBlockContainer"], .stMainBlockContainer, .block-container {
-        max-width: 940px;
+        max-width: 760px;
       }
 
       html, body, [data-testid="stAppViewContainer"] {
@@ -84,11 +88,14 @@ st.markdown(
         font-family: 'IBM Plex Mono', monospace; font-size: .74rem; letter-spacing: .14em;
         text-transform: uppercase; color: var(--slate);
       }
-      .cp-lede { color: var(--slate); font-size: .96rem; margin: .7rem 0 .55rem; max-width: 60ch; }
+      /* One measure for everything in the reading column. Three different widths
+         on one screen is the fastest way to make a layout look accidental. */
+      .cp-lede, .cp-rule, .cp-wire, .cp-empty { max-width: var(--measure); }
+      .cp-lede { color: var(--slate); font-size: .96rem; margin: .7rem 0 .6rem; }
       .cp-rule { height: 1px; background: var(--rule); margin: 0 0 .55rem; }
       .cp-wire {
         font-family: 'IBM Plex Mono', monospace; font-size: .72rem; color: var(--slate);
-        display: flex; gap: .5rem; align-items: center;
+        display: flex; gap: .5rem; align-items: center; flex-wrap: wrap;
       }
       .cp-dot {
         width: 6px; height: 6px; border-radius: 50%; background: var(--downstream);
@@ -121,9 +128,13 @@ st.markdown(
       }
       .hop-args { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .28rem; }
       .arg {
-        font-family: 'IBM Plex Mono', monospace; font-size: .72rem;
+        font-family: 'IBM Plex Mono', monospace; font-size: .72rem; line-height: 1.5;
         border: 1px solid var(--rule); border-radius: 2px; background: var(--surface);
-        padding: .1rem .38rem; max-width: 100%; overflow-x: auto; white-space: nowrap;
+        padding: .1rem .38rem; max-width: 100%;
+        /* A URN wraps rather than scrolling inside its own chip. Scrolling hid
+           the end of the identifier behind a clip with no affordance, and the
+           identifier is the thing the reader actually needs. */
+        white-space: normal; overflow-wrap: anywhere;
       }
       .arg b { color: var(--downstream); font-weight: 500; }
       /* Without a separator the chip reads "max_hops2"; the colon makes the
@@ -133,9 +144,16 @@ st.markdown(
       [data-testid="stChatMessage"] {
         background: var(--surface); border: 1px solid var(--rule); border-radius: 3px;
       }
+      /* Cells wrap instead of running off the card. Scrolling is kept as a
+         fallback for a table too wide to wrap, but a clipped row with no
+         scrollbar in sight just reads as broken. */
       [data-testid="stMarkdownContainer"] table {
-        display: block; overflow-x: auto; white-space: nowrap; max-width: 100%;
-        font-family: 'IBM Plex Mono', monospace; font-size: .8rem;
+        display: block; overflow-x: auto; max-width: 100%;
+        font-family: 'IBM Plex Mono', monospace; font-size: .78rem;
+      }
+      [data-testid="stMarkdownContainer"] td,
+      [data-testid="stMarkdownContainer"] th {
+        overflow-wrap: anywhere; vertical-align: top;
       }
       [data-testid="stMarkdownContainer"] pre { overflow-x: auto; }
       [data-testid="stMarkdownContainer"] code {
@@ -157,7 +175,7 @@ st.markdown(
 
       /* The empty state is where most sessions start, so it says what the
          agent will do rather than leaving a void under the masthead. */
-      .cp-empty { margin: 3.2rem 0 0; max-width: 62ch; }
+      .cp-empty { margin: 2.4rem 0 0; }
       .cp-empty-title {
         font-family: 'Bricolage Grotesque', system-ui, sans-serif;
         font-size: 1.15rem; font-weight: 500; letter-spacing: -.015em; margin-bottom: .9rem;
@@ -238,8 +256,8 @@ def render_tool_calls(tool_calls) -> None:
     )
 
 
-def _short(value, limit: int = 120) -> str:
-    """A tool argument at a glance, without letting one URN run off the page."""
+def _short(value, limit: int = 220) -> str:
+    """A tool argument at a glance. Chips wrap, so a URN can be shown in full."""
     text = str(value)
     return text if len(text) <= limit else f"{text[:limit]}…"
 
@@ -301,8 +319,7 @@ st.markdown(
     '<div class="cp-mast"><span class="cp-name">CatalogPilot</span>'
     '<span class="cp-role">reads your catalog, writes back what it learns</span></div>'
     '<p class="cp-lede">Ask about lineage, ownership, PII or impact. Every answer '
-    "shows the catalog calls behind it, and any answer worth keeping goes back "
-    "into DataHub as a document.</p>"
+    "shows the calls behind it, and goes back into DataHub when you keep it.</p>"
     '<div class="cp-rule"></div>',
     unsafe_allow_html=True,
 )
@@ -322,11 +339,18 @@ if find_skills_root(PROJECT_ROOT) is None:
 
 st.session_state.setdefault("history", [])
 
+asked = None
 with st.sidebar:
     st.subheader("Try one")
     for question in DEMO_QUESTIONS:
         if st.button(question, use_container_width=True):
-            ask(question)
+            asked = question
+
+# Answered outside the sidebar block on purpose. Called inside it, the spinner
+# renders in the sidebar between the buttons, so the one thing telling the user
+# the agent is working appears nowhere near the column they are reading.
+if asked is not None:
+    ask(asked)
 
 for index, entry in enumerate(st.session_state.history):
     if entry["role"] == "error":
