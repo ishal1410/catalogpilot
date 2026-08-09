@@ -46,6 +46,11 @@ MAX_RETRY_DELAY_SECONDS = 75.0
 SAVE_TOOL_NAME = "save_document"
 SEARCH_TOOL_NAME = "search"
 
+# Long enough for any real catalog question, short enough that a pasted log or
+# schema dump is turned away here rather than spending the whole per-minute
+# token budget on a request that was never going to work.
+MAX_QUESTION_CHARS = 2000
+
 # Sent when the model answered a catalog question without consulting the
 # catalog. Naming the failure plainly works better than repeating the original
 # question, which tends to get the same confident answer back.
@@ -165,6 +170,26 @@ def _reported_success(results: list[ToolResult], tool_name: str) -> bool:
         if result.name == tool_name:
             return bool(result.response.get("success", False))
     return False
+
+
+def check_question(question: str) -> str | None:
+    """Why this question cannot be sent, or None if it can.
+
+    Checked before the agent runs rather than after: a blank submit would
+    otherwise spend a model call and a slice of the per-minute token budget on
+    nothing, and a pasted wall of text would spend all of it at once and come
+    back as a rate limit, which looks like the app is broken.
+    """
+    text = question.strip()
+    if not text:
+        return "Ask a question first, or pick one from the left."
+    if len(text) > MAX_QUESTION_CHARS:
+        return (
+            f"That question is {len(text):,} characters. Ask something shorter "
+            f"than {MAX_QUESTION_CHARS:,} — naming the dataset or dashboard you "
+            "have in mind works better than pasting the whole thing."
+        )
+    return None
 
 
 def _has_results(found: Any) -> bool:

@@ -12,6 +12,7 @@ import pytest
 
 from catalogpilot.agent import (
     ALLOWED_MUTATION_TOOLS,
+    MAX_QUESTION_CHARS,
     DEFAULT_RETRY_DELAY_SECONDS,
     MAX_LLM_CALLS,
     MAX_RATE_LIMIT_RETRIES,
@@ -20,6 +21,7 @@ from catalogpilot.agent import (
     CatalogPilotError,
     RateLimitedError,
     WriteBackError,
+    check_question,
     new_insight_title,
     select_tools,
 )
@@ -487,6 +489,30 @@ async def test_save_insight_requires_a_title():
 
     with pytest.raises(WriteBackError, match="title"):
         await pilot.save_insight("   ", "body")
+
+
+class TestQuestionGuard:
+    """What someone types before they know what the app is for."""
+
+    def test_a_real_question_passes(self):
+        assert check_question("Which tables feed orders?") is None
+
+    def test_empty_and_whitespace_are_not_worth_a_model_call(self):
+        # A blank submit used to run the whole agent, spending a per-minute
+        # token budget on nothing and looking broken while it did.
+        for blank in ["", "   ", "\n\t "]:
+            assert check_question(blank) is not None
+
+    def test_a_pasted_wall_of_text_is_refused_before_it_is_sent(self):
+        message = check_question("x" * (MAX_QUESTION_CHARS + 1))
+        assert message is not None
+        assert f"{MAX_QUESTION_CHARS:,}" in message, "say the limit in the message"
+
+    def test_the_limit_itself_is_allowed(self):
+        assert check_question("x" * MAX_QUESTION_CHARS) is None
+
+    def test_the_refusal_says_what_to_do(self):
+        assert "shorter" in check_question("x" * 5000).lower()
 
 
 def _named(*names):

@@ -20,6 +20,7 @@ from catalogpilot.agent import (
     CatalogPilot,
     CatalogPilotError,
     WriteBackError,
+    check_question,
     new_insight_title,
 )
 from catalogpilot.config import ConfigError, load_config
@@ -277,6 +278,15 @@ def _short(value, limit: int = 220) -> str:
 
 
 def ask(question: str) -> None:
+    # Checked before the model is called: a blank submit or a pasted wall of
+    # text would otherwise spend a slice of the per-minute token budget and come
+    # back as a rate limit, which reads as the app being broken.
+    problem = check_question(question)
+    if problem is not None:
+        st.session_state.history.append({"role": "error", "text": problem})
+        return
+
+    question = question.strip()
     st.session_state.history.append({"role": "user", "text": question})
     # A question is several model calls plus catalog round-trips, and on a
     # throttled free tier the retries can push that into minutes. Without a
@@ -317,6 +327,7 @@ def save(entry: dict) -> None:
     except (WriteBackError, CatalogPilotError) as error:
         st.error(str(error))
         return
+    entry["saved_as"] = title
     st.success(f"Saved to DataHub as “{title}”. Open http://localhost:9002 to see it.")
 
 
@@ -378,7 +389,12 @@ for index, entry in enumerate(st.session_state.history):
             # offering to save a refusal would put "I could not answer that"
             # into the knowledge base as an insight.
             if entry.get("tool_calls"):
-                if st.button("💾 Save as DataHub insight", key=f"save-{index}"):
+                # Saving twice writes two documents, and clicking twice is the
+                # first thing anyone does when a button takes ten seconds. Once
+                # an answer is saved, say so instead of offering it again.
+                if entry.get("saved_as"):
+                    st.caption(f"Saved to DataHub as “{entry['saved_as']}”.")
+                elif st.button("💾 Save as DataHub insight", key=f"save-{index}"):
                     save(entry)
 
 if not st.session_state.history:
