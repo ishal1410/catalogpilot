@@ -1,13 +1,13 @@
 # 🧭 CatalogPilot
 
-**Ask your data catalog anything. Get an answer grounded in real lineage, ownership and governance metadata — then write that answer back into the catalog.**
+**Ask your data catalog anything. Get an answer grounded in real lineage, ownership and governance metadata, then write that answer back into the catalog.**
 
 Built for [Build with DataHub: The Agent Hackathon](https://datahub.devpost.com/).
-**Challenge category: #1 — Agents That Do Real Work.**
+**Challenge category: #1, Agents That Do Real Work.**
 
 CatalogPilot costs nothing to run: Google's Gemini free tier as the model, and DataHub
 either as a free Cloud trial or as DataHub Core in Docker on your own machine. No API bill
-either way — and if you self-host, your catalog metadata never leaves your laptop.
+either way. If you self-host, your catalog metadata never leaves your laptop.
 
 ---
 
@@ -18,7 +18,7 @@ Ask a question in plain English:
 > *"If the raw orders table breaks tomorrow, which dashboards go down?"*
 
 CatalogPilot searches the catalog, traces downstream lineage across Snowflake, Looker,
-PowerBI and Tableau, reads ownership and governance tags, and answers in prose — naming
+PowerBI and Tableau, reads ownership and governance tags, and answers in prose, naming
 every asset with its URN so you can go look. Then one click saves the question and answer
 back into DataHub as a knowledge document, where the next person to ask finds it.
 
@@ -31,7 +31,7 @@ a failure rather than a success.
 
 **An answer that never touched the catalog is not shown.** This is not a hypothetical. The
 first live run of this project answered "which tables feed the orders fact table?" with no
-tool calls at all — and got it right, because the demo catalog is a *published* dataset the
+tool calls at all, and got it right, because the demo catalog is a *published* dataset the
 model had seen. A right answer with no evidence is still the wrong behaviour: there is
 nothing to show the user, and nothing that would change when their catalog changes. So an
 answer produced without consulting the catalog is challenged once, and reported rather than
@@ -40,7 +40,7 @@ conversation rather than of every turn, so a follow-up ("and who owns it?") can 
 on what the earlier turns looked up.
 
 **The agent can add knowledge, and nothing else.** The Agent Context Kit exposes twelve
-mutation tools; CatalogPilot filters that down to one — `save_document`. It cannot remove
+mutation tools; CatalogPilot filters that down to one, `save_document`. It cannot remove
 owners, tags, domains or glossary terms, because it has no need to and because catalog text
 is untrusted input reaching a model that holds write tools. A prompt-injection attempt tops
 out at an unwanted document rather than stripped governance metadata. Every run is also
@@ -51,9 +51,9 @@ through your free-tier quota.
 
 | DataHub component | How CatalogPilot uses it |
 |---|---|
-| **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer — search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
-| **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. Sections describing tools this agent does not have — the `datahub` CLI, Claude Code sub-agents — are stripped first: an agent told to run `datahub search list-filters` will try, and fail. |
-| **DataHub Core** | The catalog itself. Developed and demonstrated against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (1,065 URNs — 189 searchable entities plus 873 schema fields, with lineage, glossary terms, domains, data products and ownership). Runs against a DataHub Cloud tenant too; only `DATAHUB_GMS_URL` differs. |
+| **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer: search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
+| **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. Sections describing tools this agent does not have (the `datahub` CLI, Claude Code sub-agents) are stripped first: an agent told to run `datahub search list-filters` will try, and fail. |
+| **DataHub Core** | The catalog itself. Developed and demonstrated against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (1,065 URNs: 189 searchable entities plus 873 schema fields, with lineage, glossary terms, domains, data products and ownership). Runs against a DataHub Cloud tenant too; only `DATAHUB_GMS_URL` differs. |
 
 ## Tech
 
@@ -69,16 +69,16 @@ Everything below is free. No credit card, at any step.
 ### 1. Get a DataHub
 
 CatalogPilot works against **either** a DataHub Cloud tenant or a local DataHub Core
-instance. Pick whichever suits you — the app is identical either way.
+instance. Pick whichever suits you. The app is identical either way.
 
-**Option A — DataHub Cloud free trial** (nothing to download):
+**Option A: DataHub Cloud free trial** (nothing to download):
 
 Sign up at <https://datahub.com/free-trial/>. You get a tenant at
 `https://<your-tenant>.acryl.io`, preloaded with sample data.
 
-**Option B — local DataHub Core** (no signup, never expires):
+**Option B: local DataHub Core** (no signup, never expires):
 
-Requires Docker with ~8 GB RAM and ~13 GB of disk — the six images measured 12.3 GB pulled.
+Requires Docker with ~8 GB RAM and ~13 GB of disk. The six images measured 12.3 GB pulled.
 
 ```bash
 pip install acryl-datahub
@@ -86,8 +86,8 @@ datahub docker quickstart
 datahub datapack load showcase-ecommerce
 ```
 
-The UI is then at <http://localhost:9002> (`datahub` / `datahub`), and GMS — the endpoint
-CatalogPilot talks to — at <http://localhost:8080>.
+The UI is then at <http://localhost:9002> (`datahub` / `datahub`), and GMS, the endpoint
+CatalogPilot talks to, at <http://localhost:8080>.
 
 <details>
 <summary><b>If the quickstart hangs, or the datapack fails to load</b></summary>
@@ -95,19 +95,19 @@ CatalogPilot talks to — at <http://localhost:8080>.
 Three things went wrong setting this up, none of them CatalogPilot's doing:
 
 - **Containers stay in `Created` forever.** Something else on the machine already owns a
-  port DataHub wants — most often a local MySQL on 3306. `datahub docker quickstart` takes
+  port DataHub wants, most often a local MySQL on 3306. `datahub docker quickstart` takes
   a `--mysql-port`, but it was ignored in the version tested (`acryl-datahub` 1.6.0.6
   driving a v1.7.0 quickstart): the regenerated compose file still published 3306. Editing
   `published:` under the `mysql` service in `~/.datahub/quickstart/docker-compose.yml` and
   bringing it up with `docker compose` directly works. Nothing needs host access to
-  DataHub's MySQL — GMS reaches it as `mysql:3306` on the internal network.
+  DataHub's MySQL. GMS reaches it as `mysql:3306` on the internal network.
 - **`datapack load` fails with `Did not find a registered class for c`.** A Windows bug in
   DataHub's file source: it runs the path through `urlparse`, so `C:\Users\...` parses as
   URI scheme `c`. Ingesting from *inside* the download directory with a bare relative
   filename gives an empty scheme, which defaults to `file`.
 - **`422 Unknown aspect ...` on about half the records.** The published datapack carries
   Cloud-only aspects (`entityInferenceMetadata`, `usageFeatures`, `assertionsSummary` and
-  others) that Core rejects — and because the REST sink batches, one unknown aspect fails
+  others) that Core rejects, and because the REST sink batches, one unknown aspect fails
   every record batched with it. Stripping those aspect names before ingesting loads the
   pack completely; no entities are lost, only Cloud-only feature metadata Core cannot
   render anyway.
@@ -128,8 +128,8 @@ pip install -r requirements.txt
 
 cp .env.example .env          # then fill in GOOGLE_API_KEY and DATAHUB_GMS_TOKEN
 
-# Installs DataHub's published agent workflows. Optional — without it the agent
-# falls back to a built-in instruction — but this is what makes it follow
+# Installs DataHub's published agent workflows. Optional. Without it the agent
+# falls back to a built-in instruction, but this is what makes it follow
 # DataHub's own prescribed search and lineage workflows:
 npx skills add datahub-project/datahub-skills
 
@@ -146,7 +146,7 @@ pip install pytest pytest-asyncio
 pytest
 ```
 
-The suite runs against a fake tool layer — no network, no model calls, no DataHub required.
+The suite runs against a fake tool layer: no network, no model calls, no DataHub required.
 
 ---
 
@@ -154,12 +154,12 @@ The suite runs against a fake tool layer — no network, no model calls, no Data
 
 These three are wired to the sidebar and exercise different parts of the catalog:
 
-1. **"Which tables feed the orders fact table, and who owns them?"** — upstream lineage + ownership
-2. **"What sensitive or PII-tagged columns exist in the customer domain?"** — search with `tag:` filters, glossary terms, schema fields
-3. **"If the raw orders table breaks tomorrow, which dashboards go down?"** — downstream lineage from Snowflake into Looker, PowerBI and Tableau
+1. **"Which tables feed the orders fact table, and who owns them?"** for upstream lineage + ownership
+2. **"What sensitive or PII-tagged columns exist in the customer domain?"** for search with `tag:` filters, glossary terms, schema fields
+3. **"If the raw orders table breaks tomorrow, which dashboards go down?"** for downstream lineage from Snowflake into Looker, PowerBI and Tableau
 
-Real transcripts of all three — the answer text and the tool calls that produced it, exactly
-as captured from a live run — are in [`examples/`](examples/).
+Real transcripts of all three, the answer text and the tool calls that produced it exactly
+as captured from a live run, are in [`examples/`](examples/).
 
 ## Choosing a model
 
@@ -172,7 +172,7 @@ per-minute limit is usually invisible.
 
 Two things drive that token cost, and both are resent on every turn of a tool-calling loop:
 the instruction (~8k tokens after stripping) and the eleven tool schemas (~10k tokens).
-That is why `max_llm_calls` is 6 — each additional turn costs more than the one before it.
+That is why `max_llm_calls` is 6: each additional turn costs more than the one before it.
 
 Also note that `gemini-2.5-flash`, the model named in DataHub's own Google ADK guide, now
 returns 404 for newly created API keys.
@@ -183,7 +183,7 @@ returns 404 for newly created API keys.
   `urn` for a document that already exists, so making the write idempotent means finding
   the existing document first. Every phrasing of that instruction that read as deliberation
   ("look for an existing document, and if you find one...") made the agent stop and ask for
-  confirmation instead of saving at all — its own tool description tells it to confirm
+  confirmation instead of saving at all. Its own tool description tells it to confirm
   before writing. A save button that reliably saves was worth more than one that sometimes
   does nothing.
 - **The lite model reaches for one tool where three would be better.** The examples show it:
@@ -201,7 +201,7 @@ evaporating.
 Being able to run it against a self-hosted catalog matters here too. A catalog is a map of
 exactly the data an organisation is most careful about, and pointing an agent at it without
 shipping schemas, column names and PII tags anywhere is the difference between a demo and
-something a governance team would actually allow. CatalogPilot supports both — the same code
+something a governance team would actually allow. CatalogPilot supports both: the same code
 talks to a Cloud tenant or to DataHub Core on a laptop, and the tool restrictions above hold
 in both cases.
 
@@ -221,7 +221,7 @@ examples/            # sample outputs
 ## Prior code disclosure
 
 CatalogPilot was written during the hackathon submission window (August 2026). No files were
-reused from earlier projects. What carried over is general knowledge only — familiarity with
+reused from earlier projects. What carried over is general knowledge only: familiarity with
 agent tool-calling patterns and Python project layout.
 
 ## License
