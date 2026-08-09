@@ -34,7 +34,12 @@ DEMO_QUESTIONS = [
     "If the raw orders table breaks tomorrow, which dashboards go down?",
 ]
 
-st.set_page_config(page_title="CatalogPilot", page_icon="🧭", layout="centered")
+st.set_page_config(
+    page_title="CatalogPilot",
+    page_icon="🧭",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
 
 # The palette carries meaning rather than mood: violet is upstream, teal is
 # downstream, matching the direction of the lineage the agent traces. Ink on cool
@@ -202,11 +207,27 @@ st.markdown(
       }
       .stButton button {
         border-radius: 2px; border: 1px solid var(--rule); background: var(--surface);
-        color: var(--ink); text-align: left; font-size: .88rem; line-height: 1.35;
+        color: var(--ink); font-size: .88rem; line-height: 1.35;
         transition: border-color .12s ease, color .12s ease;
+        /* Streamlit centres a full-width button's label in an inner flex box,
+           so text-align alone leaves the questions floating mid-row while
+           every other line on the page starts at the same left edge. */
+        justify-content: flex-start; text-align: left; padding-left: .8rem;
       }
+      /* The label sits in an inner flex div that centres it, so the button's
+         own justify-content never reaches the text. */
+      .stButton button > div,
+      .stButton button div[data-testid="stMarkdownContainer"] {
+        justify-content: flex-start; width: 100%; text-align: left;
+      }
+      .stButton button p { text-align: left; width: 100%; margin: 0; }
       .stButton button:hover { border-color: var(--upstream); color: var(--upstream); }
       .stButton button:focus-visible { outline: 2px solid var(--upstream); outline-offset: 2px; }
+
+      .cp-try {
+        font-family: 'IBM Plex Mono', monospace; font-size: .7rem; letter-spacing: .13em;
+        text-transform: uppercase; color: var(--slate); margin: 1.6rem 0 .5rem;
+      }
 
       /* Live progress while the agent works. Monospace because it names tools,
          quiet because it is scaffolding that disappears when the answer lands. */
@@ -416,11 +437,6 @@ if find_skills_root(PROJECT_ROOT) is None:
 st.session_state.setdefault("history", [])
 
 asked = None
-with st.sidebar:
-    st.subheader("Try one")
-    for question in DEMO_QUESTIONS:
-        if st.button(question, use_container_width=True):
-            asked = question
 
 # Answered outside the sidebar block on purpose. Called inside it, the spinner
 # renders in the sidebar between the buttons, so the one thing telling the user
@@ -464,6 +480,13 @@ if not st.session_state.history:
         "</ul></div>",
         unsafe_allow_html=True,
     )
+    # The questions sit here rather than in a sidebar. A 300px column holding
+    # three buttons and 570px of nothing was a quarter of the screen spent on
+    # air, and it put the way in somewhere other than where the reader looks.
+    st.markdown('<div class="cp-try">Try one</div>', unsafe_allow_html=True)
+    for question in DEMO_QUESTIONS:
+        if st.button(question, key=f"demo-{question[:24]}", use_container_width=True):
+            asked = question
 
 if prompt := st.chat_input("Ask about your catalog…"):
     ask(prompt)
