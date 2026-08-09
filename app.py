@@ -62,8 +62,11 @@ st.markdown(
       [data-testid="stBottomBlockContainer"], [data-testid="stBottom"] > div { background: var(--paper); }
       /* Streamlit renames this container between versions; match every spelling
          so the reading column stays a column and not a full-width sprawl. */
+      /* Constrain the reading column, but leave the top padding alone: Streamlit
+         sizes it to clear its own fixed header, and overriding it hid the
+         masthead behind that header on narrow viewports. */
       [data-testid="stMainBlockContainer"], .stMainBlockContainer, .block-container {
-        max-width: 940px; padding-top: 2.4rem;
+        max-width: 940px;
       }
 
       html, body, [data-testid="stAppViewContainer"] {
