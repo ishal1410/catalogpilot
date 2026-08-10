@@ -210,6 +210,7 @@ in both cases.
 ```
 catalogpilot/
   config.py          # env loading + fail-fast validation
+  router.py          # classifies a question before any catalog call is spent
   skills_loader.py   # composes the system instruction from installed DataHub Skills
   agent.py           # the ADK agent: answer(), save_insight(), verified write-back
 app.py               # Streamlit chat UI
@@ -217,6 +218,11 @@ tests/               # pytest suite against a fake tool layer
 docs/                # design spec
 examples/            # sample outputs
 ```
+
+Every question is classified first — catalog, about the app, or off topic — so
+questions the catalog cannot answer never spend a search. The classifier fails
+open: if it errors, or the free tier throttles it, the question goes to the
+catalog exactly as it would have before.
 
 ## Prior code disclosure
 
