@@ -12,20 +12,25 @@ import pytest
 
 from catalogpilot.agent import (
     ALLOWED_MUTATION_TOOLS,
-    MAX_QUESTION_CHARS,
     DEFAULT_RETRY_DELAY_SECONDS,
     MAX_LLM_CALLS,
+    MAX_QUESTION_CHARS,
     MAX_RATE_LIMIT_RETRIES,
+    OFF_TOPIC_REPLY,
     SAVE_TOOL_NAME,
+    CallLedger,
     CatalogPilot,
     CatalogPilotError,
     RateLimitedError,
     WriteBackError,
+    about_app_reply,
     check_question,
+    classify_with_gemini,
     greeting_reply,
     new_insight_title,
     select_tools,
 )
+from catalogpilot.config import Config
 
 
 class FakePart:
@@ -551,6 +556,80 @@ class TestLiveProgress:
         assert (await pilot.answer("q")).text == "Answer."
 
 
+class TestRepeatedCalls:
+    """The model repeats itself on vague questions, and repeats cost tokens.
+
+    Asked "whats new", it issued search_documents(query="*") three times in one
+    turn. Each repeat re-enters the conversation and is resent on every later
+    turn, and it reads as flailing in the evidence panel.
+    """
+
+    def test_the_first_call_runs_normally(self):
+        ledger = CallLedger()
+        calls = []
+
+        def search(**kw):
+            calls.append(kw)
+            return {"total": 3}
+
+        guarded = ledger.guard(search)
+        assert guarded(query="orders") == {"total": 3}
+        assert len(calls) == 1
+
+    def test_an_identical_repeat_is_refused_without_hitting_datahub(self):
+        ledger = CallLedger()
+        calls = []
+
+        def search(**kw):
+            calls.append(kw)
+            return {"total": 3}
+
+        guarded = ledger.guard(search)
+        guarded(query="orders")
+        again = guarded(query="orders")
+
+        assert len(calls) == 1, "the catalog must not be asked the same thing twice"
+        assert "already" in str(again).lower()
+
+    def test_different_arguments_still_run(self):
+        ledger = CallLedger()
+        calls = []
+
+        def search(**kw):
+            calls.append(kw)
+            return {"total": 1}
+
+        guarded = ledger.guard(search)
+        guarded(query="orders")
+        guarded(query="customers")
+        assert len(calls) == 2
+
+    def test_a_new_question_starts_a_fresh_ledger(self):
+        ledger = CallLedger()
+        calls = []
+
+        def search(**kw):
+            calls.append(kw)
+            return {"total": 1}
+
+        guarded = ledger.guard(search)
+        guarded(query="orders")
+        ledger.reset()
+        guarded(query="orders")
+        assert len(calls) == 2, "asking again later is legitimate"
+
+    def test_the_wrapper_keeps_the_adk_schema(self):
+        ledger = CallLedger()
+
+        def get_lineage(urn: str):
+            """Trace lineage."""
+            return {}
+
+        guarded = ledger.guard(get_lineage)
+        assert guarded.__name__ == "get_lineage"
+        assert guarded.__doc__ == "Trace lineage."
+
+
 class TestGreetings:
     """"hi" is not a catalog question, and answering it like one is expensive.
 
@@ -566,14 +645,81 @@ class TestGreetings:
     def test_the_reply_says_what_to_ask_for(self):
         assert "lineage" in greeting_reply("hi").lower()
 
-    def test_a_real_question_is_not_swallowed(self):
+    def test_everything_that_is_not_small_talk_is_left_to_the_router(self):
+        # Including the questions this function used to answer from a list of
+        # phrases. Deciding "who are you" is not small talk is the router's
+        # job now, and it handles the wordings the list kept missing.
         for question in [
             "Which tables feed the orders fact table?",
             "hi, which tables feed orders?",
             "who owns customers",
             "what data do we have?",
+            "who are you",
+            "which model are you using",
+            "whats date today",
         ]:
             assert greeting_reply(question) is None, question
+
+
+class TestTheRepliesTheRouterUnlocks:
+    """What the app says when a question is not one for the catalog.
+
+    Which reply applies is the router's decision, made by the model. These
+    tests cover the words themselves — an earlier version of this file matched
+    the words to a list of phrases, and the list was rewritten once per new
+    wording until it was clear no list would ever be finished.
+    """
+
+    def test_the_app_card_names_the_app_and_what_it_reads(self):
+        reply = about_app_reply()
+        assert "CatalogPilot" in reply
+        assert "DataHub" in reply
+
+    def test_the_app_card_names_the_configured_model(self):
+        assert "gemini-3.5-flash-lite" in about_app_reply("gemini-3.5-flash-lite")
+
+    def test_the_app_card_says_nothing_about_a_model_it_does_not_know(self):
+        # A reply reading "running None" is worse than one that leaves the
+        # question of which model alone.
+        reply = about_app_reply()
+        assert "None" not in reply
+        assert "model" not in reply.lower()
+
+    def test_the_off_topic_reply_says_what_to_ask_instead(self):
+        assert "catalog" in OFF_TOPIC_REPLY.lower()
+        assert "lineage" in OFF_TOPIC_REPLY.lower()
+
+
+class TestClassifyingWithGemini:
+    """The wrapper that hands the router a real model call.
+
+    The SDK is never reached here: the test replaces the generator, which is
+    the only part that would touch the network.
+    """
+
+    CONFIG = Config(
+        google_api_key="key",
+        gemini_model="gemini-3.5-flash-lite",
+        gms_url="http://localhost:8080",
+        gms_token="token",
+    )
+
+    def test_the_models_answer_is_returned(self, monkeypatch):
+        monkeypatch.setattr(
+            "catalogpilot.agent._gemini_generator",
+            lambda config: (lambda prompt: "about_app"),
+        )
+        assert classify_with_gemini("who are you", self.CONFIG) == "about_app"
+
+    def test_a_model_that_cannot_be_built_still_lets_the_question_through(self, monkeypatch):
+        # A missing SDK or a rejected key must cost the routing, not the
+        # answer: the question goes to the catalog exactly as it did before
+        # this router existed.
+        def explode(config):
+            raise RuntimeError("no SDK")
+
+        monkeypatch.setattr("catalogpilot.agent._gemini_generator", explode)
+        assert classify_with_gemini("who are you", self.CONFIG) == "catalog"
 
 
 class TestQuestionGuard:

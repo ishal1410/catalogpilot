@@ -14,11 +14,17 @@ something is reported as a failure.
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+from catalogpilot.config import Config
+from catalogpilot.router import CATALOG, Intent, classify
 
 logger = logging.getLogger(__name__)
 
@@ -200,15 +206,127 @@ GREETING_REPLY = (
     "lineage, ownership, PII or impact, or pick one of the questions above."
 )
 
+# Two questions the catalog cannot answer and the app can. Which one applies is
+# decided by catalogpilot.router, not by matching phrases here: the phrase lists
+# that used to live at this spot were rewritten one wording at a time — "who are
+# you", then "which model are you using", then the clock — until it was clear no
+# list would ever be finished.
+_ABOUT_APP = (
+    "I'm CatalogPilot — an agent that answers questions about your DataHub "
+    "catalog. I search the catalog, trace lineage upstream and downstream, and "
+    "read ownership, tags and glossary terms, showing every catalog call behind "
+    "an answer. I can also write an answer back to DataHub as a document. I "
+    "answer only from what is in the catalog, and say so plainly when it holds "
+    "nothing."
+)
+
+# Named only when the app knows it. A reply that says "None" where a model name
+# belongs is worse than one that leaves the question alone.
+_ABOUT_MODEL = (
+    " Under the hood I'm a Google ADK agent running {model}, following "
+    "DataHub's own published skills as my instructions."
+)
+
+_WHAT_TO_ASK = " Ask about lineage, ownership, PII or impact."
+
+OFF_TOPIC_REPLY = (
+    "That one isn't in your catalog — I answer from DataHub metadata, so I "
+    "only know what the catalog knows." + _WHAT_TO_ASK
+)
+
+
+def about_app_reply(model_name: str | None = None) -> str:
+    """What CatalogPilot is, naming the configured model when it is known."""
+    if model_name:
+        return _ABOUT_APP + _ABOUT_MODEL.format(model=model_name) + _WHAT_TO_ASK
+    return _ABOUT_APP + _WHAT_TO_ASK
+
+
+def _gemini_generator(config: Config) -> Callable[[str], str]:
+    """A one-shot text call to the configured model.
+
+    Imported lazily, like every other SDK use in this module, so the module and
+    its tests load without google.genai installed.
+    """
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=config.google_api_key)
+
+    def generate(prompt: str) -> str:
+        response = client.models.generate_content(
+            model=config.gemini_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=8),
+        )
+        return response.text or ""
+
+    return generate
+
+
+def classify_with_gemini(question: str, config: Config) -> Intent:
+    """Classify one question with the configured model.
+
+    Building the client can fail too — a missing SDK, a rejected key — so that
+    failure lands on the same fail-open path as a failed call.
+    """
+    try:
+        generate = _gemini_generator(config)
+    except Exception:  # noqa: BLE001 - see classify(): any failure means "carry on"
+        return CATALOG
+    return classify(question, generate=generate)
+
+
+class CallLedger:
+    """Remembers the catalog calls made while answering one question.
+
+    Asked something vague, the model repeats itself: "whats new" produced
+    search_documents(query="*") three times in a single turn. Every repeat is
+    re-read by the model on each later turn, so the cost compounds, and the
+    evidence panel shows the agent going in circles.
+
+    A repeat is refused rather than truncated. Withholding part of a result
+    makes the model fetch again; telling it the call already happened does not.
+    """
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    def reset(self) -> None:
+        self._seen.clear()
+
+    def guard(self, fn: Any) -> Any:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                key = f"{fn.__name__}:{json.dumps(kwargs, sort_keys=True, default=str)}:{args!r}"
+            except (TypeError, ValueError):
+                return fn(*args, **kwargs)
+            if key in self._seen:
+                return {
+                    "repeat": (
+                        f"{fn.__name__} was already called with these exact "
+                        "arguments while answering this question. Use that "
+                        "earlier result. Do not call it again; if you need "
+                        "something else, change the arguments."
+                    )
+                }
+            self._seen.add(key)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
 
 def greeting_reply(question: str) -> str | None:
-    """A short reply for small talk, or None if this is a real question.
+    """A short reply for small talk, or None if this needs classifying.
 
     Matched on the whole message rather than a prefix: "hi, which tables feed
     orders?" is a question with a greeting attached, and answering it with
-    hello would be worse than the wildcard search this avoids.
+    hello would be worse than the search this avoids. Everything that is not
+    small talk goes to the router, which decides what it is.
     """
-    cleaned = question.strip().strip("?!.,").lower()
+    cleaned = " ".join(question.replace("'", "").replace("’", "").split())
+    cleaned = cleaned.strip("?!.,").lower()
     return GREETING_REPLY if cleaned in _GREETINGS else None
 
 
@@ -310,7 +428,7 @@ def select_tools(read_tools: list[Any], all_tools: list[Any]) -> list[Any]:
     ]
 
 
-def build_datahub_tools(config: Any) -> list[Any]:
+def build_datahub_tools(config: Any, ledger: "CallLedger | None" = None) -> list[Any]:
     """Build the DataHub tool list from the Agent Context Kit.
 
     Write-back is the point of the project, so mutations are requested — but the
@@ -322,10 +440,13 @@ def build_datahub_tools(config: Any) -> list[Any]:
     from datahub_agent_context.google_adk_tools import build_google_adk_tools
 
     client = DataHubClient(server=config.gms_url, token=config.gms_token)
-    return select_tools(
+    kept = select_tools(
         build_google_adk_tools(client, include_mutations=False),
         build_google_adk_tools(client, include_mutations=True),
     )
+    if ledger is None:
+        return kept
+    return [ledger.guard(tool) for tool in kept]
 
 
 def build_runner(config: Any, instruction: str, tools: list[Any]) -> tuple[Any, Any]:
@@ -372,6 +493,7 @@ class CatalogPilot:
         session_id: str,
         sleep: Any = asyncio.sleep,
         search: Any = None,
+        ledger: "CallLedger | None" = None,
     ) -> None:
         self._runner = runner
         self._session_id = session_id
@@ -379,6 +501,8 @@ class CatalogPilot:
         # consulting the catalog, the app runs this itself rather than leaving
         # the user at a dead end.
         self._search = search
+        # Cleared per question: asking the same thing in a later turn is fine.
+        self._ledger = ledger
         # Injected so the retry behaviour can be tested without the suite
         # actually waiting out a throttling window.
         self._sleep = sleep
@@ -390,7 +514,8 @@ class CatalogPilot:
 
     @classmethod
     async def create(cls, config: Any, instruction: str) -> "CatalogPilot":
-        tools = build_datahub_tools(config)
+        ledger = CallLedger()
+        tools = build_datahub_tools(config, ledger)
         runner, session_service = build_runner(config, instruction, tools)
         session = await session_service.create_session(
             app_name=APP_NAME,
@@ -399,7 +524,7 @@ class CatalogPilot:
         search = next(
             (t for t in tools if getattr(t, "__name__", "") == SEARCH_TOOL_NAME), None
         )
-        return cls(runner, session.id, search=search)
+        return cls(runner, session.id, search=search, ledger=ledger)
 
     async def _run_once(
         self, text: str, progress: _Progress, on_progress: Any = None
@@ -499,6 +624,8 @@ class CatalogPilot:
         without ever touching the catalog is pushed back once, and reported
         rather than presented if the retry also comes back empty-handed.
         """
+        if self._ledger is not None:
+            self._ledger.reset()
         result = await self._run(question, on_progress=on_progress)
 
         if not result.tool_calls and not self._evidence_seen:

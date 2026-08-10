@@ -88,25 +88,25 @@ class TestRealQuestions:
     the running app, where a real model does the labelling.
     """
 
-    CATALOG_QUESTIONS = [
+    CATALOG_QUESTIONS = (
         "who owns customers",
         "which dbt models do we have",
         "who built the orders fact table",
         "which datasets changed today",
         "if the raw orders table breaks tomorrow, which dashboards go down?",
-    ]
+    )
 
-    ABOUT_APP_QUESTIONS = [
+    ABOUT_APP_QUESTIONS = (
         "who are you",
         "which model are you using",
         "what can you do",
-    ]
+    )
 
-    OFF_TOPIC_QUESTIONS = [
+    OFF_TOPIC_QUESTIONS = (
         "whats date today",
         "whats the weather",
         "what is 2 + 2",
-    ]
+    )
 
     @pytest.mark.parametrize("question", CATALOG_QUESTIONS)
     def test_catalog_questions_carry_their_label_through(self, question):

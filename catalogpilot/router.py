@@ -12,7 +12,8 @@ imports without google.genai, and its tests run offline.
 
 from __future__ import annotations
 
-from typing import Callable, Literal
+from collections.abc import Callable
+from typing import Literal
 
 Intent = Literal["catalog", "about_app", "off_topic"]
 
