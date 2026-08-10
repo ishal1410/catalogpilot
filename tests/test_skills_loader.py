@@ -26,6 +26,17 @@ def test_no_skills_installed_falls_back(tmp_path):
     assert build_instruction(tmp_path) == FALLBACK_INSTRUCTION
 
 
+def test_off_topic_questions_are_told_not_to_search(tmp_path):
+    """Asked the date, the agent ran a wildcard search before saying it could not help.
+
+    There is no end to the questions a catalog cannot answer, so the rule lives
+    in the instruction rather than in a list of phrases the app matches.
+    """
+    instruction = build_instruction(tmp_path)
+    assert "not about the catalog" in instruction
+    assert "do not search" in instruction
+
+
 def test_plural_headings_are_dropped_like_their_singular_form():
     """Upstream can pluralise a heading; the agent must not inherit CLI-only guidance.
 
