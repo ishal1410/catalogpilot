@@ -17,14 +17,18 @@ from pathlib import Path
 import streamlit as st
 
 from catalogpilot.agent import (
+    OFF_TOPIC_REPLY,
     CatalogPilot,
     CatalogPilotError,
     WriteBackError,
+    about_app_reply,
     check_question,
+    classify_with_gemini,
     greeting_reply,
     new_insight_title,
 )
 from catalogpilot.config import ConfigError, load_config
+from catalogpilot.router import ABOUT_APP, OFF_TOPIC
 from catalogpilot.skills_loader import build_instruction, find_skills_root
 
 PROJECT_ROOT = Path(__file__).parent
@@ -368,6 +372,24 @@ def ask(question: str) -> None:
     hello = greeting_reply(question)
     if hello is not None:
         st.session_state.history.append({"role": "assistant", "text": hello})
+        st.rerun()
+
+    # Everything else is classified before the catalog is touched. "who are
+    # you" used to cost a search that matched a GDPR glossary term, and "whats
+    # date today" a wildcard read of five datasets. The classifier fails open:
+    # if it errors, or the free tier throttles it, the question takes the path
+    # it always did.
+    with st.spinner("Reading the question…"):
+        intent = classify_with_gemini(question, CONFIG)
+
+    if intent == ABOUT_APP:
+        st.session_state.history.append(
+            {"role": "assistant", "text": about_app_reply(CONFIG.gemini_model)}
+        )
+        st.rerun()
+
+    if intent == OFF_TOPIC:
+        st.session_state.history.append({"role": "assistant", "text": OFF_TOPIC_REPLY})
         st.rerun()
     # A question is several model calls plus catalog round-trips, and on a
     # throttled free tier the retries can push that into minutes. Without a
