@@ -41,11 +41,19 @@ _SKIPPED_SECTION_PATTERN = re.compile(
 # so filtering `##` alone removes almost nothing.
 _HEADING_PATTERN = re.compile(r"^(?P<hashes>#{2,3}) (?P<title>.*)$", re.MULTILINE)
 
-# Skills whose workflows are relevant to answering catalog questions. The
-# connector-development and quality skills are deliberately excluded: they cover
-# workflows CatalogPilot does not perform, and every extra token of instruction
-# dilutes the ones that matter.
-RELEVANT_SKILLS = ("using-datahub", "datahub-search", "datahub-lineage")
+# One skill per capability the agent actually holds: search and lineage for the
+# read tools, enrich for `save_document`, quality for `get_dataset_assertions`,
+# and using-datahub for the routing between them. `datahub-setup` is
+# configuration rather than a workflow, and the connector, micro-frontend and
+# standards skills describe work this agent has no tools for — every extra token
+# of instruction dilutes the ones that matter.
+RELEVANT_SKILLS = (
+    "using-datahub",
+    "datahub-search",
+    "datahub-lineage",
+    "datahub-enrich",
+    "datahub-quality",
+)
 
 # Directories `npx skills add` writes to, in the order we prefer them.
 SKILL_SEARCH_DIRS = (".agents/skills", ".claude/skills")
@@ -110,6 +118,32 @@ def strip_inapplicable_sections(text: str) -> str:
     return "\n\n".join(part for part in kept if part).strip()
 
 
+# DataHub's routing table sends the reader to Claude Code commands:
+# "Want to update metadata? Use `/datahub-enrich`". This agent has eleven ADK
+# functions and no command palette, so that line asks it to do something it
+# cannot do — and an agent that cannot do what it was told tends to say so
+# instead of calling the tool that would have worked.
+_SLASH_COMMAND_PATTERN = re.compile(r"`?/(?P<skill>[a-z][a-z0-9-]*)`?")
+
+
+def retarget_slash_commands(text: str, available: tuple[str, ...] = ()) -> str:
+    """Point slash-command references at something that exists here.
+
+    A command whose skill is folded into this instruction becomes a reference to
+    that workflow, which the agent can actually follow. A command for a skill
+    that is not loaded is named as unavailable, so the agent treats it as a
+    closed door rather than a route.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        skill = match.group("skill")
+        if skill in available:
+            return f"the {skill} workflow in this instruction"
+        return f"the {skill} workflow (not available in this app)"
+
+    return _SLASH_COMMAND_PATTERN.sub(replace, text)
+
+
 def _read_skill(skills_root: Path, name: str) -> str | None:
     skill_file = skills_root / name / "SKILL.md"
     try:
@@ -118,7 +152,8 @@ def _read_skill(skills_root: Path, name: str) -> str | None:
         # UnicodeDecodeError is a ValueError, not an OSError: a corrupted
         # SKILL.md would otherwise surface in the UI as a raw traceback.
         return None
-    return strip_inapplicable_sections(text) or None
+    stripped = strip_inapplicable_sections(text)
+    return retarget_slash_commands(stripped, RELEVANT_SKILLS) or None
 
 
 def find_skills_root(project_root: Path) -> Path | None:

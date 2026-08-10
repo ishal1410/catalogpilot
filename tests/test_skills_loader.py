@@ -97,7 +97,7 @@ def test_fallback_rules_survive_alongside_skills(tmp_path):
 
 
 def test_only_relevant_skills_are_loaded(tmp_path):
-    """Connector and quality skills describe workflows CatalogPilot never runs."""
+    """Connector and micro-frontend skills describe workflows CatalogPilot never runs."""
     _install_skill(tmp_path, "datahub-search", "Relevant search guidance.")
     _install_skill(tmp_path, "datahub-connector-planning", "Irrelevant connector guidance.")
 
@@ -105,6 +105,45 @@ def test_only_relevant_skills_are_loaded(tmp_path):
 
     assert "Relevant search guidance." in instruction
     assert "Irrelevant connector guidance." not in instruction
+
+
+def test_every_skill_matching_an_exposed_tool_is_loaded(tmp_path):
+    """The agent has write-back and assertion tools, so it gets those workflows too.
+
+    Only three skills used to be folded in, which left `save_document` and
+    `get_dataset_assertions` — tools the agent really holds — driven by nothing
+    but the fallback instruction.
+    """
+    for name in ("datahub-enrich", "datahub-quality"):
+        _install_skill(tmp_path, name, f"Guidance for {name}.")
+
+    instruction = build_instruction(tmp_path)
+
+    assert "Guidance for datahub-enrich." in instruction
+    assert "Guidance for datahub-quality." in instruction
+
+
+def test_slash_commands_are_not_left_pointing_at_nothing(tmp_path):
+    """DataHub's routing table tells the reader to run `/datahub-enrich`.
+
+    That is a Claude Code command. This agent has eleven ADK functions and no
+    command palette, so an instruction to "use /datahub-enrich" is an
+    instruction to do nothing — the agent answers with the command name
+    instead of calling save_document.
+    """
+    _install_skill(
+        tmp_path,
+        "using-datahub",
+        "Want to update metadata? Use `/datahub-enrich`.\n"
+        "Want to build a connector? Use `/datahub-connector-planning`.",
+    )
+
+    instruction = build_instruction(tmp_path)
+
+    assert "/datahub-enrich" not in instruction
+    assert "/datahub-connector-planning" not in instruction
+    # The folded-in workflow is still pointed at, by a name that exists here.
+    assert "datahub-enrich workflow" in instruction
 
 
 def test_empty_skill_file_is_ignored(tmp_path):
@@ -121,8 +160,21 @@ def test_claude_skills_dir_is_also_searched(tmp_path):
     assert "Routing table." in build_instruction(tmp_path)
 
 
-def test_relevant_skills_are_the_catalog_ones():
-    assert set(RELEVANT_SKILLS) == {"using-datahub", "datahub-search", "datahub-lineage"}
+def test_relevant_skills_cover_every_capability_the_agent_holds():
+    """One skill per group of tools the agent exposes, and nothing beyond them.
+
+    search/lineage drive the read tools, enrich drives save_document, quality
+    drives get_dataset_assertions, and using-datahub routes between them. The
+    connector, micro-frontend, standards and setup skills stay out: the agent
+    has no tools for that work, and their prose would only crowd the rest.
+    """
+    assert set(RELEVANT_SKILLS) == {
+        "using-datahub",
+        "datahub-search",
+        "datahub-lineage",
+        "datahub-enrich",
+        "datahub-quality",
+    }
 
 
 SKILL_WITH_CLI_SECTIONS = """\

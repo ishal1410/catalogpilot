@@ -52,7 +52,7 @@ through your free-tier quota.
 | DataHub component | How CatalogPilot uses it |
 |---|---|
 | **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer: search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
-| **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds `using-datahub`, `datahub-search` and `datahub-lineage` into the agent's system instruction, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. Sections describing tools this agent does not have (the `datahub` CLI, Claude Code sub-agents) are stripped first: an agent told to run `datahub search list-filters` will try, and fail. |
+| **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds five of them — `using-datahub`, `datahub-search`, `datahub-lineage`, `datahub-enrich`, `datahub-quality` — into the agent's system instruction, one per group of tools it actually holds, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. Two things are rewritten first: sections describing tools this agent does not have (the `datahub` CLI, Claude Code sub-agents) are stripped, because an agent told to run `datahub search list-filters` will try and fail; and slash-command references such as ``Use `/datahub-enrich` `` are retargeted at the folded-in workflow, because this agent has eleven ADK functions and no command palette. |
 | **DataHub Core** | The catalog itself. Developed and demonstrated against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (1,065 URNs: 189 searchable entities plus 873 schema fields, with lineage, glossary terms, domains, data products and ownership). Runs against a DataHub Cloud tenant too; only `DATAHUB_GMS_URL` differs. |
 
 ## Tech
@@ -186,9 +186,12 @@ returns 404 for newly created API keys.
   confirmation instead of saving at all. Its own tool description tells it to confirm
   before writing. A save button that reliably saves was worth more than one that sometimes
   does nothing.
-- **The lite model reaches for one tool where three would be better.** The examples show it:
-  the PII question is answered from a single `get_entities` call. Answers are grounded and
-  accurate, but less exhaustive than a larger model would produce.
+- **Thoroughness costs time.** Folding all five relevant DataHub Skills into the instruction
+  made the agent reach further — the PII question now goes down to `list_schema_fields`
+  rather than stopping at `get_entities` — and roughly doubled the wait for it, from 44 to
+  87 seconds on `gemini-3.5-flash-lite`. Lineage questions stay near 20 seconds. The
+  instruction is 83k characters, which is the price of following DataHub's published
+  workflows verbatim rather than paraphrasing them.
 
 ## Why this is useful
 
