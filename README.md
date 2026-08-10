@@ -7,7 +7,12 @@ Built for [Build with DataHub: The Agent Hackathon](https://datahub.devpost.com/
 
 CatalogPilot costs nothing to run: Google's Gemini free tier as the model, and DataHub
 either as a free Cloud trial or as DataHub Core in Docker on your own machine. No API bill
-either way. If you self-host, your catalog metadata never leaves your laptop.
+either way.
+
+Self-hosting keeps the catalog itself on your laptop, but be clear about what that does and
+does not mean: the metadata the agent reads — URNs, schema fields, owners, tags — is sent to
+Google's Gemini API as part of the model conversation, because that is how tool results
+reach a hosted model. The store is local; the reasoning is not.
 
 ---
 
@@ -53,7 +58,7 @@ through your free-tier quota.
 |---|---|
 | **Agent Context Kit** | `build_google_adk_tools(...)` is the agent's entire tool layer: search, entities, schema fields, lineage and queries, plus `save_document` for write-back. |
 | **DataHub Skills** | `skills_loader.py` reads the `SKILL.md` files published in [`datahub-project/datahub-skills`](https://github.com/datahub-project/datahub-skills) and folds five of them — `using-datahub`, `datahub-search`, `datahub-lineage`, `datahub-enrich`, `datahub-quality` — into the agent's system instruction, one per group of tools it actually holds, so it follows DataHub's own prescribed workflows instead of invented ones. Skills are installed, never vendored. Two things are rewritten first: sections describing tools this agent does not have (the `datahub` CLI, Claude Code sub-agents) are stripped, because an agent told to run `datahub search list-filters` will try and fail; and slash-command references such as ``Use `/datahub-enrich` `` are retargeted at the folded-in workflow, because this agent has eleven ADK functions and no command palette. |
-| **DataHub Core** | The catalog itself. Developed and demonstrated against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack (1,065 URNs: 189 searchable entities plus 873 schema fields, with lineage, glossary terms, domains, data products and ownership). Runs against a DataHub Cloud tenant too; only `DATAHUB_GMS_URL` differs. |
+| **DataHub Core** | The catalog itself. Developed and demonstrated against a local `datahub docker quickstart` instance loaded with the `showcase-ecommerce` datapack — DataHub's own "rich e-commerce demo with 1049 entities across Snowflake, Looker, PowerBI, Tableau, including lineage, governance, glossary, domains, and data products". Measured against the running instance: 1,219 searchable entities, among them 67 datasets, 23 data flows, 23 data jobs, 12 charts, 3 dashboards, 14 containers, 12 users, 10 glossary terms, 6 domains and 5 data products. Runs against a DataHub Cloud tenant too; only `DATAHUB_GMS_URL` differs. |
 
 ## Tech
 
