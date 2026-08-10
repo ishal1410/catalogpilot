@@ -17,6 +17,7 @@ from catalogpilot.agent import (
     MAX_QUESTION_CHARS,
     MAX_RATE_LIMIT_RETRIES,
     OFF_TOPIC_REPLY,
+    SAVE_INSTRUCTION,
     SAVE_TOOL_NAME,
     CallLedger,
     CatalogPilot,
@@ -323,6 +324,53 @@ async def test_save_insight_succeeds_when_write_tool_was_called():
 
     assert result.called(SAVE_TOOL_NAME)
     assert "title: T" in runner.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_saving_goes_to_the_save_runner_when_there_is_one():
+    """Saving needs one tool and no workflows, so it does not pay for them.
+
+    The chat runner carries five DataHub Skills — 83k characters re-read before
+    the model may call anything — which made a one-call save take 61 seconds
+    against the live instance. The save runner carries a paragraph.
+    """
+    chat = FakeRunner(events=[FakeEvent([FakePart(text="chat")], final=True)])
+    saver = FakeRunner(
+        events=[
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+    pilot = CatalogPilot(chat, "chat-session", save_runner=saver, save_session_id="save-session")
+
+    result = await pilot.save_insight("T", "body")
+
+    assert result.called(SAVE_TOOL_NAME)
+    assert "title: T" in saver.sent[0]
+    assert chat.sent == []
+
+
+@pytest.mark.asyncio
+async def test_saving_falls_back_to_the_chat_runner_when_there_is_no_save_runner():
+    """One argument away from the old behaviour, so a broken save runner is survivable."""
+    pilot, runner = make_pilot(
+        [
+            FakeEvent([FakePart(function_call=FakeCall(SAVE_TOOL_NAME, {"title": "T"}))]),
+            FakeEvent([FakePart(text="Saved.")], final=True),
+        ]
+    )
+
+    result = await pilot.save_insight("T", "body")
+
+    assert result.called(SAVE_TOOL_NAME)
+    assert "title: T" in runner.sent[0]
+
+
+def test_the_save_instruction_does_not_carry_the_skill_workflows():
+    assert "save_document" in SAVE_INSTRUCTION
+    assert len(SAVE_INSTRUCTION) < 600
+    for workflow in ("datahub-search", "datahub-lineage", "datahub-enrich"):
+        assert workflow not in SAVE_INSTRUCTION
 
 
 @pytest.mark.asyncio

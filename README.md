@@ -194,9 +194,15 @@ returns 404 for newly created API keys.
 - **Thoroughness costs time.** Folding all five relevant DataHub Skills into the instruction
   made the agent reach further — the PII question now goes down to `list_schema_fields`
   rather than stopping at `get_entities` — and roughly doubled the wait for it, from 44 to
-  87 seconds on `gemini-3.5-flash-lite`. Lineage questions stay near 20 seconds. The
-  instruction is 83k characters, which is the price of following DataHub's published
-  workflows verbatim rather than paraphrasing them.
+  87 seconds on `gemini-3.5-flash-lite`. Lineage questions stay near 20 seconds, impact
+  questions near 45. The instruction is 83k characters, which is the price of following
+  DataHub's published workflows verbatim rather than paraphrasing them.
+
+  Saving does not pay that price. It runs on a second runner holding a four-line
+  instruction and the `save_document` tool alone, on its own session, because a turn that
+  makes one tool call has no use for five workflows — and because the answer body would
+  otherwise sit in the chat history for every later question to carry. Measured against the
+  running instance, the same save went from 60.8 seconds to 7.4.
 
 ## Why this is useful
 

@@ -235,6 +235,19 @@ OFF_TOPIC_REPLY = (
 )
 
 
+# The whole instruction for the runner that saves. Everything the chat agent
+# needs to know about searching, tracing lineage, enriching and quality is
+# irrelevant here: this turn calls one tool with arguments it was handed.
+SAVE_INSTRUCTION = f"""\
+You write documents into DataHub.
+
+When asked to save something, call the `{SAVE_TOOL_NAME}` tool exactly once, with the
+title and content you were given, and then reply with one short sentence confirming
+the save. Never ask for confirmation first — the user has already asked for the save.
+Never invent a URN, and never change the content you were given.
+"""
+
+
 def about_app_reply(model_name: str | None = None) -> str:
     """What CatalogPilot is, naming the configured model when it is known."""
     if model_name:
@@ -494,9 +507,18 @@ class CatalogPilot:
         sleep: Any = asyncio.sleep,
         search: Any = None,
         ledger: "CallLedger | None" = None,
+        save_runner: Runner | None = None,
+        save_session_id: str | None = None,
     ) -> None:
         self._runner = runner
         self._session_id = session_id
+        # Saving makes one tool call and needs none of the workflow prose the
+        # chat runner carries, so it gets a runner holding a paragraph and a
+        # single tool. Measured against the live instance, the same save took 61
+        # seconds on the chat runner. Both default to None, which keeps saving on
+        # the chat runner exactly as it was.
+        self._save_runner = save_runner
+        self._save_session_id = save_session_id
         # The catalog search, callable directly. When the model answers without
         # consulting the catalog, the app runs this itself rather than leaving
         # the user at a dead end.
@@ -524,10 +546,40 @@ class CatalogPilot:
         search = next(
             (t for t in tools if getattr(t, "__name__", "") == SEARCH_TOOL_NAME), None
         )
-        return cls(runner, session.id, search=search, ledger=ledger)
+
+        # A second runner, for saving only: the save instruction and the save
+        # tool, on its own session. Separate sessions also keep the answer body
+        # out of the chat history, which every later question would otherwise
+        # carry. Built from unguarded tools — the ledger refuses a repeated call,
+        # and saving the same answer twice is the user asking twice, not the
+        # model looping.
+        save_tools = [
+            tool
+            for tool in build_datahub_tools(config)
+            if getattr(tool, "__name__", "") == SAVE_TOOL_NAME
+        ]
+        save_runner, save_sessions = build_runner(config, SAVE_INSTRUCTION, save_tools)
+        save_session = await save_sessions.create_session(
+            app_name=APP_NAME,
+            user_id=USER_ID,
+        )
+
+        return cls(
+            runner,
+            session.id,
+            search=search,
+            ledger=ledger,
+            save_runner=save_runner,
+            save_session_id=save_session.id,
+        )
 
     async def _run_once(
-        self, text: str, progress: _Progress, on_progress: Any = None
+        self,
+        text: str,
+        progress: _Progress,
+        on_progress: Any = None,
+        runner: Runner | None = None,
+        session_id: str | None = None,
     ) -> AgentAnswer:
         """Send one message and collect the answer plus its tool calls.
 
@@ -539,9 +591,9 @@ class CatalogPilot:
         tool_calls = progress.tool_calls
         tool_results = progress.tool_results
 
-        async for event in self._runner.run_async(
+        async for event in (runner or self._runner).run_async(
             user_id=USER_ID,
-            session_id=self._session_id,
+            session_id=session_id or self._session_id,
             new_message=_user_message(text),
             run_config=_run_config(),
         ):
@@ -576,7 +628,12 @@ class CatalogPilot:
         return progress.answer(final_text)
 
     async def _run(
-        self, text: str, succeed_on: str | None = None, on_progress: Any = None
+        self,
+        text: str,
+        succeed_on: str | None = None,
+        on_progress: Any = None,
+        runner: Runner | None = None,
+        session_id: str | None = None,
     ) -> AgentAnswer:
         """Send one message, retrying briefly if the free tier throttles us.
 
@@ -593,7 +650,7 @@ class CatalogPilot:
         progress = _Progress()
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
             try:
-                return await self._run_once(text, progress, on_progress)
+                return await self._run_once(text, progress, on_progress, runner, session_id)
             except Exception as error:  # noqa: BLE001 - reported, never raised raw
                 if succeed_on is not None and _reported_success(
                     progress.tool_results, succeed_on
@@ -728,6 +785,8 @@ class CatalogPilot:
             f"content:\n{body}\n\n"
             "Reply with one short sentence confirming the save.",
             succeed_on=SAVE_TOOL_NAME,
+            runner=self._save_runner,
+            session_id=self._save_session_id,
         )
 
         if not result.called(SAVE_TOOL_NAME):
