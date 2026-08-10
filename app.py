@@ -348,10 +348,20 @@ def _short(value, limit: int = 220) -> str:
     return text if len(text) <= limit else f"{text[:limit]}…"
 
 
-def ask(question: str) -> None:
-    # Checked before the model is called: a blank submit or a pasted wall of
-    # text would otherwise spend a slice of the per-minute token budget and come
-    # back as a rate limit, which reads as the app being broken.
+def queue_question(question: str) -> None:
+    """Record a question and hand it to the next run to answer.
+
+    Answering takes between twenty and ninety seconds, and Streamlit stops the
+    running script the moment any new input arrives. Answering inline therefore
+    lost the answer to anyone who typed a second question while the first was
+    still working: the question stayed in the history with nothing under it,
+    permanently, because the line that appends the answer never ran.
+
+    So this does the cheap part only — validate, record the question — and lets
+    the rerun draw it. The next run disables the input, then answers. A question
+    left pending by an interrupted run is still pending on the next one, so it
+    gets answered rather than dropped.
+    """
     problem = check_question(question)
     if problem is not None:
         st.session_state.history.append({"role": "error", "text": problem})
@@ -359,20 +369,27 @@ def ask(question: str) -> None:
 
     question = question.strip()
     st.session_state.history.append({"role": "user", "text": question})
+    st.session_state.pending = question
 
-    # Drawn now, not after the answer. Streamlit renders nothing until the
-    # script finishes, so without this the reader presses enter and watches a
-    # screen that does not even echo what they asked, for fourteen seconds.
-    with st.chat_message("user"):
-        st.markdown(question)
 
+def reply(entry: dict) -> None:
+    """Record what came back, release the queue, and redraw.
+
+    Clearing `pending` here rather than before the work means an interrupted
+    run leaves the question queued, and the next run answers it.
+    """
+    st.session_state.history.append(entry)
+    st.session_state.pending = None
+    st.rerun()
+
+
+def ask(question: str) -> None:
     # Small talk is answered here, without a model call. Sending "hi" to the
     # agent cost a wildcard search of the whole catalog and an answer quoting
     # an unrelated URN.
     hello = greeting_reply(question)
     if hello is not None:
-        st.session_state.history.append({"role": "assistant", "text": hello})
-        st.rerun()
+        reply({"role": "assistant", "text": hello})
 
     # Everything else is classified before the catalog is touched. "who are
     # you" used to cost a search that matched a GDPR glossary term, and "whats
@@ -383,14 +400,10 @@ def ask(question: str) -> None:
         intent = classify_with_gemini(question, CONFIG)
 
     if intent == ABOUT_APP:
-        st.session_state.history.append(
-            {"role": "assistant", "text": about_app_reply(CONFIG.gemini_model)}
-        )
-        st.rerun()
+        reply({"role": "assistant", "text": about_app_reply(CONFIG.gemini_model)})
 
     if intent == OFF_TOPIC:
-        st.session_state.history.append({"role": "assistant", "text": OFF_TOPIC_REPLY})
-        st.rerun()
+        reply({"role": "assistant", "text": OFF_TOPIC_REPLY})
     # A question is several model calls plus catalog round-trips, and on a
     # throttled free tier the retries can push that into minutes. Without a
     # spinner the page simply sits there looking broken, so say what is
@@ -413,10 +426,11 @@ def ask(question: str) -> None:
             )
     except CatalogPilotError as error:
         live.empty()
-        st.session_state.history.append({"role": "error", "text": str(error)})
-        st.rerun()
+        reply({"role": "error", "text": str(error)})
     live.empty()
-    st.session_state.history.append(
+    # Redraw from history so the progress line is replaced by the answer it was
+    # standing in for.
+    reply(
         {
             "role": "assistant",
             "text": answer.text,
@@ -424,9 +438,6 @@ def ask(question: str) -> None:
             "question": question,
         }
     )
-    # Redraw from history so the message echoed above is not drawn twice, and
-    # the progress line is replaced by the answer it was standing in for.
-    st.rerun()
 
 
 def save(entry: dict) -> None:
@@ -484,11 +495,10 @@ st.session_state.setdefault("history", [])
 
 asked = None
 
-# Answered outside the sidebar block on purpose. Called inside it, the spinner
-# renders in the sidebar between the buttons, so the one thing telling the user
-# the agent is working appears nowhere near the column they are reading.
-if asked is not None:
-    ask(asked)
+# `asked` is consumed below, after the demo buttons have had their chance to set
+# it. Consumed here, above them, a click set the variable in a run that had
+# already passed the line reading it, and the question went nowhere: the three
+# buttons on the start screen did nothing at all.
 
 for index, entry in enumerate(st.session_state.history):
     if entry["role"] == "error":
@@ -534,6 +544,23 @@ if not st.session_state.history:
         if st.button(question, key=f"demo-{question[:24]}", use_container_width=True):
             asked = question
 
-if prompt := st.chat_input("Ask about your catalog…"):
-    ask(prompt)
+if asked is not None:
+    queue_question(asked)
     st.rerun()
+
+pending = st.session_state.get("pending")
+
+# Disabled while a question is in flight. Enabled, a second question stopped the
+# run answering the first, and the first was left in the conversation with
+# nothing under it — the append that would have answered it never ran.
+if prompt := st.chat_input(
+    "Answering…" if pending else "Ask about your catalog…",
+    disabled=bool(pending),
+):
+    queue_question(prompt)
+    st.rerun()
+
+# Answered here, below the conversation: the question is already drawn from
+# history, so the spinner and the live tool trace appear where the answer will.
+if pending:
+    ask(pending)
